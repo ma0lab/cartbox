@@ -1,0 +1,218 @@
+# GBA のカセットの中に書かれている番号と、タイトル。tools/build-titles.py で作る。手で書き換えない。
+#
+# 次のデータを加工して作成した。自由に二次利用できる。
+# - メディア芸術データベース データセット（版 1.2.23） https://github.com/mediaarts-db/dataset
+A2BJ	BUBBLE BOBBLE OLD&NEW
+A2CJ	Castlevania 暁月の円舞曲
+A2HJ	はじめの一歩 THE FIGHTING!
+A2NJ	ソニック アドバンス 2
+A2UJ	MOTHER 1+2
+A3AJ	スーパーマリオアドバンス 3 ヨッシーアイランド + マリオブラザーズ
+A3DJ	Disney Sports American Football
+A3GJ	逆転裁判 2
+A3JJ	逆転裁判 3
+A3UJ	MOTHER3
+A4NJ	牧場物語 ミネラルタウンのなかまたち
+A59J	闘魂ヒート
+A5KJ	メダロット弐CORE カブトバージョン
+A5NJ	SUPER DONKEY KONG
+A5TJ	真・女神転生 2
+A6GJ	モンスターゲート 大いなるダンジョン ~封印のオーブ~
+A6OJ	鬼武者タクティクス
+A6SJ	スーパーロボット大戦 D
+A7KJ	星のカービィ夢の泉デラックス
+A86J	ソニックピンボールパーティー
+A88J	マリオ＆ルイージRPG
+A89J	ロックマン エグゼ バトルチップGP
+A8LJ	BBボール
+A8MJ	ことばのパズル もじぴったんアドバンス
+A8PJ	ダービースタリオンアドバンス
+A8RJ	テニスの王子様 2003 PASSION RED
+A9HJ	ドラゴンクエストモンスターズ キャラバンハート
+A9KJ	スライムもりもりドラゴンクエスト 衝撃のしっぽ団
+A9LJ	テニスの王子様 2003 COOLBLUE
+AA2J	スーパーマリオアドバンス 2
+AA9J	デュエル・マスターズ
+AAMJ	悪魔城ドラキュラ Circle of the Moon
+AATJ	ファミリーテニスアドバンス
+AB9J	DUAL BLADES
+ABTJ	RPGツクールアドバンス
+AC2J	J.LEAGUE プロサッカークラブをつくろう! アドバンス
+AC8J	クラッシュ・バンディクー アドバンス2 ぐるぐるさいみん大パニック! ?
+ACGJ	コラムスクラウン
+ACHJ	Castlevania 白夜の協奏曲
+ACRJ	チューチューロケット!
+AD5J	ミスタードリラーエース ふしぎなパクテリア
+AE2J	バトルネットワーク ロックマンエグゼ2
+AEXJ	THE KING OF FIGHTERS EX 2 ～HOWLING BLOOD～
+AF4J	不思議の国のアリス
+AF5J	SHINING FORCE 黒き竜の復活
+AFAJ	不思議の国のアンジェリーク
+AFEJ	ファイアーエムブレム 封印の剣
+AFPJ	ファイヤープロレスリングA
+AFXJ	FINAL FANTASY TACTICS ADVANCE
+AG9J	GREATEST NINE グレイテストナイン
+AGAJ	GRADIUS GENERATION
+AGDJ	沈黙の遺跡 エストポリス外伝
+AGLJ	トマトアドベンチャー
+AGSJ	黄金の太陽 開かれし封印
+AGTJ	全日本GT選手権
+AGXJ	GUILTY GEAR X ADVANCE EDITION
+AH5J	ビーストシューター めざせ闘獣王!
+AHUJ	SHINING SOUL
+AJ3J	ジュラシックパーク3 恐竜にあいにいこう!
+AJ9J	スーパーロボット大戦R
+AJOJ	マジカル封神
+AK7J	クロノアヒーローズ 伝説のスターメダル
+AKEJ	ヒカルの碁2
+AKWJ	コナミワイワイレーシングアドバンス
+ALMJ	プロ野球チームをつくろう! アドバンス
+AMAJ	スーパーマリオアドバンス
+AMKJ	マリオカートアドバンス
+AMMJ	桃太郎まつり
+AMVJ	マジカルバケーション
+AN7J	ファミスタアドバンス
+AN9J	テイルズ オブ ザ ワールド なりきりダンジョン2
+ANBJ	信長の野望
+ANMJ	ナムコミュージアム
+ANOJ	信長異聞
+ANPJ	ナポレオン
+AODJ	南の海のオデッセイ
+AOGJ	スーパーロボット大戦 ORIGINAL GENERATION
+APBJ	ピノビィーの大冒険
+APCJ	PAC-MAN COLLECTION
+APNJ	ピンキーモンキータウン
+APXJ	PHALANX
+APYJ	みんなでぷよぷよ
+AQAJ	チョロQアドバンス
+AR7J	Advance RALLY
+ARJJ	カスタムロボGX
+ASBJ	バトルネットワーク ロックマンエグゼ3
+ASHJ	プレイノベル SILENT HILL
+ASOJ	ソニック アドバンス
+ASRJ	スーパーロボット大戦A
+ASXJ	三國志
+AT2J	ドラゴンクエスト キャラクターズ トルネコの大冒険2 アドバンス 不思議のダンジョン
+ATIJ	テニスの王子様 GENIUS BOYS ACADEMY
+ATOJ	Tactics Ogre 外伝 The Knight of Lodis
+ATRJ	トイロボフォース
+AU2J	SHINING SOUL 2
+AVAJ	テニスの王子様 Aim at The Victory!
+AVFJ	伝説のスタフィー2
+AVRJ	V-RALLY 3
+AX4J	スーパーマリオアドバンス4
+AXBJ	BLACK MATRIX ZERO
+AXHJ	DAN DOH!! Xi
+AXPJ	ポケットモンスター サファイア
+AXRJ	SUPER STREET FIGHTER 2X REVIVAL
+AXVJ	ポケットモンスター ルビー
+AYAJ	どこでも対局 役満アドバンス
+AYLJ	SEGA RALLY
+AYMJ	耽美夢想 マイネリーベ
+AZ3J	サイバードライブゾイド 機獣の戦士ヒュウ
+AZJJ	ドラゴンボールZ 舞空闘劇
+AZLJ	ゼルダの伝説 神々のトライフォース & 4つの剣
+AZOJ	THE PINBALL OF THE DEAD
+AZWJ	メイドインワリオ
+B24J	ポケモン不思議のダンジョン 赤の救助隊
+B2DJ	SUPER DONKEY KONG 2
+B2RJ	スーパーロボット大戦 ORIGINAL GENERATION 2
+B2SJ	シナモン ゆめの大冒険
+B3KJ	コロッケ 3 グラニュー王国の謎
+B3SJ	ソニック アドバンス 3
+B3TJ	テイルズ オブ ザ ワールド なりきりダンジョン3
+B42J	機動戦士ガンダム SEED DESTINY
+B4BJ	ロックマンエグゼ4 トーナメント ブルームーン
+B4GJ	テニスの王子様 2004 Glorious Gold
+B4SJ	テニスの王子様 2004 Stylish Silver
+B6JJ	スーパーロボット大戦J
+B71J	ハドソンベストコレクションVol. 1 ボンバーマンコレクション
+B72J	ハドソンベストコレクションVOL.2 ロードランナーコレクション
+B8CJ	KINGDOM HEARTS CHAIN OF MEMORIES
+B8KJ	星のカービィ 鏡の大迷宮
+B8MJ	マリオパーティアドバンス
+B9AJ	くにおくん 熱血コレクション 1
+BAGJ	アドバンス ガーディアンヒーローズ
+BBFJ	バトル×バトル ～巨大魚伝説～
+BBMJ	B-伝説! バトルビーダマン 炎魂
+BD3J	ドラゴンクエスト・キャラクターズ トルネコの大冒険3アドバンス 不思議のダンジョン
+BDQJ	SUPER DONKEY KONG 3
+BDRJ	お茶犬の部屋
+BDTJ	ダウンタウン 熱血物語 ex
+BDXJ	B-伝説! バトルビーダマン 燃えろ! ビー魂!!
+BE4J	アイシールド21 デビルバッツデビルデイズ
+BE8J	ファイアーエムブレム 聖魔の光石
+BFFJ	FINAL FANTASY 1・2 ADVANCE
+BFZJ	F-ZERO ファルコン伝説
+BGAJ	SDガンダム G GENERATION ADVANCE
+BGBJ	GET! ボクのムシつかまえて
+BGPJ	GetRide! アムドライバー 出撃! バトルパーティー
+BGXJ	GUNSTAR SUPER HEROES
+BH2J	鋼の錬金術師 想い出の奏鳴曲
+BIIJ	通勤ヒトフデ
+BIKJ	お茶犬くるりん ほんわかパズルで「ほっ」っとしよ?
+BIXJ	カルチョビット
+BJCJ	燃えろ!! ジャレココレクション
+BK6J	甲虫王者ムシキング グレイテストチャンピオンへの道
+BKBJ	金色のガッシュベル!! 魔界のブックマーク
+BLEJ	BLEACHアドバンス 紅に染まる尸魂界
+BM5J	マリオ vs. ドンキーコング
+BMGJ	マリオゴルフGBAツアー
+BMRJ	魔探偵ロキ RAGNAROK 幻想のラビリンス
+BMYJ	わがまま☆フェアリーミルモでポン! ～8人の時の妖精～
+BN2J	NARUTO -ナルト- 最強忍者 大結集2
+BN4J	川のぬし釣り 3＆4
+BNGJ	魔法先生ネギま! プライベートレッスン だめですぅ図書館島
+BNMJ	魔法先生ネギま! プライベートレッスン2 お邪魔しますぅ パラサイトでチュ
+BNRJ	NARUTO -ナルト- RPG ～受けつがれし火の意志～
+BOVJ	冒険王ビィト バスターズロード
+BPBJ	ピューと吹く! ジャガー ビョ～と出る! メガネくん
+BPEJ	ポケットモンスター エメラルド
+BPFJ	ぷよぷよフィーバー
+BPGJ	ポケットモンスターリーフグリーン
+BPRJ	ポケットモンスター ファイアレッド
+BQBJ	昆虫モンスター バトルマスター
+BRIJ	リズム天国
+BRPJ	リリパット王国 ～リリモニといっしょプニ! ～
+BS5J	シルバニアファミリー 妖精のステッキとふしぎの木 マロンイヌの女の子
+BSBJ	ソニック バトル
+BSHJ	みんなのソフトシリーズ 上海
+BT3J	探偵 神宮寺三郎 白い影の少女
+BTAJ	ASTRO BOY 鉄腕アトム アトムハートの秘密
+BTFJ	東京魔人學園符咒封録
+BTIJ	探偵学園Q 究極トリックに挑め!
+BTMJ	MARIO TENNIS ADVANCE
+BTQJ	探偵学園Q 名探偵はキミだ!
+BTRJ	The Tower SP
+BTTJ	TETRIS WORLD
+BU6J	対決 ウルトラヒーロー
+BVCJ	dotsream
+BVEJ	ORBITAL
+BY3J	遊☆戯☆王 デュエルモンスターズエキスパート 3
+BYUJ	Yggdra Union
+BZ2J	絶体絶命でんぢゃらすじーさん 痛 怒りのおしおきブルース
+BZ4J	FINAL FANTASY 4 ADVANCE
+BZ5J	FINAL FANTASY 5 ADVANCE
+BZ6J	FINAL FANTASY 6 ADVANCE
+BZMJ	ゼルダの伝説 ふしぎのぼうし
+FADJ	悪魔城ドラキュラ
+FBMJ	ボンバーマン
+FCLJ	クルクルランド
+FDKJ	ドンキーコング
+FDMJ	ファミコンミニ 15 Dr.MARIO
+FGGJ	がんばれゴエモン! からくり道中
+FICJ	アイスクライマー
+FM2J	スーパーマリオブラザーズ2
+FMPJ	MAPPY
+FNMJ	謎の村雨城
+FPMJ	ファミコンミニ06 パックマン
+FSMJ	スーパーマリオブラザーズ
+FSOJ	スターソルジャー
+FTBJ	高橋名人の冒険島
+FTKJ	ファミコン探偵倶楽部 消えた後継者 前後編
+FTUJ	ファミコン探偵倶楽部 PART2 うしろに立つ少女 前後編
+FXVJ	XEVIOUS
+FZLJ	ゼルダの伝説 1
+KHPJ	コロコロパズル ハッピィパネッチュ!
+KYGJ	ヨッシーの万有引力
+U33J	新ボクらの太陽 逆襲のサバタ

@@ -1,0 +1,29 @@
+target/
+.DS_Store
+
+# ROM・本物のBIOS・セーブ・テストROMは入れない
+/testdata/
+*.gb
+*.gbc
+*.gba
+*.nes
+*.sfc
+*.smc
+*.z64
+*.n64
+*.v64
+*.cue
+*.bin
+*.iso
+*.chd
+*.sav
+*.srm
+*.mcr
+
+# 自作の互換BIOS
+!/crates/systems/gba/src/bios/bios.bin
+!/crates/systems/ps1/src/bios/bios.bin
+!/crates/systems/ps1/src/bios/font.bin
+
+# 手元だけに置く
+/CLAUDE.md

@@ -1,0 +1,12 @@
+[package]
+name = "cartbox-test-support"
+description = "自動テストで共用する部品"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+cartbox-core-api.workspace = true
+png.workspace = true

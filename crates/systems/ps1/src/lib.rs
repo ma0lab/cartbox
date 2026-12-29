@@ -1,0 +1,267 @@
+//! PS1 のコア。
+
+mod audio;
+mod bios;
+mod bus;
+mod card;
+mod controller;
+pub mod cpu;
+mod dma;
+mod interrupt;
+mod media;
+mod movie;
+mod scheduler;
+mod serial;
+mod timer;
+mod titles;
+mod video;
+mod wait;
+
+pub use bus::Ps1Bus;
+use card::Card;
+use cartbox_core_api::{
+    Audio, Button, CartridgeShape, Core, Disc, Firmware, Frame, Input, LoadError, Media,
+    SECTOR_SIZE, SaveError, SaveInfo, System, SystemInfo, TrackKind,
+};
+use cpu::Cpu;
+use media::Drive;
+
+/// CPU の速さ。
+const CLOCKS_PER_SECOND: u64 = 33_868_800;
+
+const SAMPLE_RATE: u32 = 44_100;
+/// 音の1回分の長さ。CPU のクロック数。
+const SAMPLE_CYCLES: u64 = 768;
+
+/// 画面に出すときの幅と高さ。横のドット数が変わっても、テレビでの形は変わらない。
+const SHOWN_SIZE: (f32, f32) = (320.0, 240.0);
+
+/// ディスクの中のファイルの情報が書かれているセクターと、その印の場所。
+const VOLUME_LBA: u32 = 16;
+const VOLUME_MARK: &[u8] = b"CD001";
+
+static INFO: SystemInfo = SystemInfo {
+    id: "ps1",
+    name: "プレイステーション",
+    extensions: &["cue"],
+    // カセットと並べたときに、大きくなりすぎないようにする。
+    cartridge_size: (57.0, 57.0),
+    cartridge_shape: CartridgeShape::Disc,
+    cartridge_color: "silver",
+    is_playable: true,
+    buttons: &[
+        (Button::East, "○"),
+        (Button::South, "×"),
+        (Button::West, "□"),
+        (Button::North, "△"),
+        (Button::Start, "START"),
+        (Button::Select, "SELECT"),
+        (Button::L1, "L1"),
+        (Button::R1, "R1"),
+        (Button::L2, "L2"),
+        (Button::R2, "R2"),
+    ],
+    saves: &[card::SAVE_ID],
+    firmware: &[],
+};
+
+pub struct Ps1;
+
+impl System for Ps1 {
+    fn info(&self) -> &'static SystemInfo {
+        &INFO
+    }
+
+    fn title(&self, name: &str, _: &[u8]) -> Option<&'static str> {
+        titles::find(name)
+    }
+
+    fn load(&self, media: Media, _: &[Firmware]) -> Result<Box<dyn Core>, LoadError> {
+        let Media::Discs(mut discs) = media else {
+            return Err(LoadError::WrongMedia);
+        };
+        let first = discs
+            .first_mut()
+            .ok_or_else(|| LoadError::Invalid("ディスクがありません".to_owned()))?;
+        check_disc(first.as_mut())?;
+        Ok(Box::new(Machine::new(discs)))
+    }
+}
+
+/// 起動できる種類のディスクかを確かめる。
+fn check_disc(disc: &mut dyn Disc) -> Result<(), LoadError> {
+    let is_data = disc
+        .tracks()
+        .first()
+        .is_some_and(|track| track.kind == TrackKind::Data);
+    if !is_data {
+        let reason = "音楽だけのディスクです";
+        return Err(LoadError::Unsupported(reason.to_owned()));
+    }
+    let mut sector = [0; SECTOR_SIZE];
+    disc.read_sector(VOLUME_LBA, &mut sector)
+        .map_err(|error| LoadError::Invalid(error.to_string()))?;
+    let has_files = sector
+        .windows(VOLUME_MARK.len())
+        .any(|part| part == VOLUME_MARK);
+    if !has_files {
+        let reason = "ゲームのファイルが見つかりません";
+        return Err(LoadError::Invalid(reason.to_owned()));
+    }
+    Ok(())
+}
+
+/// CPU とバスをつないだ本体。
+pub struct Machine {
+    pub cpu: Cpu,
+    pub bus: Ps1Bus,
+}
+
+impl Machine {
+    /// 1枚目のディスクと、新しいメモリーカードを入れて電源を入れ、互換BIOSの先頭から始めるところ。
+    pub fn new(discs: Vec<Box<dyn Disc>>) -> Self {
+        Self::start(Drive::new(discs), Some(Card::default()))
+    }
+
+    fn start(drive: Drive, card: Option<Card>) -> Self {
+        let mut bus = Ps1Bus::new(&bios::image(), drive);
+        *bus.card_mut() = card;
+        Self {
+            cpu: Cpu::default(),
+            bus,
+        }
+    }
+
+    /// 1命令か、割り込みの受け付け1回を進める。
+    pub fn step(&mut self) {
+        self.cpu.step(&mut self.bus);
+    }
+}
+
+impl Core for Machine {
+    fn reset(&mut self) {
+        let card = self.bus.card_mut().take();
+        *self = Self::start(self.bus.take_drive().restarted(), card.map(Card::restarted));
+    }
+
+    /// 1画面を映し終えるところまで進める。
+    fn run_frame(&mut self, input: &Input) {
+        self.bus.set_pads(&input.pads);
+        self.bus.audio_mut().clear_samples();
+        let frame = self.bus.frames();
+        while self.bus.frames() == frame {
+            self.step();
+        }
+    }
+
+    fn status(&self) -> Vec<String> {
+        let cpu = &self.cpu;
+        vec![
+            format!(
+                "CPU PC{:08X} RA{:08X} SR{:08X}",
+                cpu.pc, cpu.r[31], cpu.cop0.status
+            ),
+            self.bus.status(),
+        ]
+    }
+
+    fn frame_rate(&self) -> f64 {
+        self.bus.video().frame_rate()
+    }
+
+    fn frame(&self) -> Frame<'_> {
+        let (width, height, pixels) = self.bus.video().frame();
+        Frame {
+            width,
+            height,
+            pixels,
+            shown_size: SHOWN_SIZE,
+        }
+    }
+
+    fn audio(&self) -> Audio<'_> {
+        Audio {
+            sample_rate: SAMPLE_RATE,
+            samples: self.bus.audio().samples(),
+        }
+    }
+
+    fn saves(&self) -> Vec<SaveInfo> {
+        self.bus.card().map(Card::save_info).into_iter().collect()
+    }
+
+    fn save(&self, id: &str) -> Option<&[u8]> {
+        self.bus.card()?.save(id)
+    }
+
+    fn load_save(&mut self, id: &str, data: &[u8]) -> Result<(), SaveError> {
+        let card = self.bus.card_mut().as_mut();
+        card.ok_or(SaveError::UnknownId)?.load_save(id, data)
+    }
+
+    fn insert_disc(&mut self, index: Option<usize>) -> bool {
+        self.bus.insert_disc(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cartbox_test_support::TestDisc;
+
+    /// 起動するものが入っていないディスク。
+    fn disc() -> TestDisc {
+        let mut disc = TestDisc::new(100);
+        disc.write(VOLUME_LBA, b"\x01CD001");
+        disc
+    }
+
+    fn load(disc: TestDisc) -> Result<Box<dyn Core>, LoadError> {
+        Ps1.load(Media::Discs(vec![Box::new(disc)]), &[])
+    }
+
+    #[test]
+    fn the_status_tells_where_the_processor_is() {
+        let mut core = load(disc()).unwrap();
+        core.run_frame(&Input::default());
+        let status = core.status();
+        assert!(status[0].starts_with("CPU PC"), "{status:?}");
+        assert!(status[1].starts_with("I_STAT"), "{status:?}");
+    }
+
+    #[test]
+    fn runs_through_the_common_interface() {
+        let mut core = load(disc()).unwrap();
+        core.run_frame(&Input::default());
+        let mut total = 0;
+        for _ in 0..60 {
+            core.run_frame(&Input::default());
+            total += core.audio().samples.len() / 2;
+        }
+        assert!((core.frame_rate() - 59.826).abs() < 0.01);
+        let expected = 60.0 * f64::from(SAMPLE_RATE) / core.frame_rate();
+        assert!((total as f64 - expected).abs() < 2.0, "{total}");
+        let frame = core.frame();
+        assert_eq!(frame.pixels.len(), frame.width * frame.height * 4);
+        assert!(core.insert_disc(None));
+        assert!(!core.insert_disc(Some(1)));
+        core.reset();
+        assert!(core.insert_disc(Some(0)));
+    }
+
+    #[test]
+    fn wrong_media_is_rejected() {
+        assert!(matches!(
+            Ps1.load(Media::Cartridge(vec![0; 0x1000]), &[]),
+            Err(LoadError::WrongMedia)
+        ));
+        assert!(matches!(
+            Ps1.load(Media::Discs(Vec::new()), &[]),
+            Err(LoadError::Invalid(_))
+        ));
+        assert!(matches!(
+            load(TestDisc::new(100)),
+            Err(LoadError::Invalid(_))
+        ));
+    }
+}

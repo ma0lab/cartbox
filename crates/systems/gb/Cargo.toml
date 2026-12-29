@@ -1,0 +1,16 @@
+[package]
+name = "cartbox-gb"
+description = "GB（GBカラーを含む）のコア"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cartbox-core-api.workspace = true
+cartbox-gb-sound.workspace = true
+
+[dev-dependencies]
+cartbox-test-support.workspace = true
+serde.workspace = true
+serde_json.workspace = true

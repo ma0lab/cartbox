@@ -1,0 +1,201 @@
+//! 覚えておく設定。
+
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use cartbox_library::write_atomically;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::browse::View;
+use crate::looks;
+use crate::mapping::Mapping;
+
+/// 選んでいないときの、本体の色。棚の本体に合わせる。
+const CASING: &str = "black";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// ゲームを入れているフォルダ。
+    pub games: Option<PathBuf>,
+    /// 画面のコントローラーを出す。
+    pub is_controller_shown: bool,
+    /// 遊んでいるときの、画面のまわりの本体の色。[`looks::COLORS`] の名前。
+    pub casing: Option<String>,
+    /// 本体を出さず、ゲームの画面だけを大きく出す。
+    pub is_bare: bool,
+    /// Mac の画面いっぱいに出す。
+    pub is_fullscreen: bool,
+    /// ゲームパッドの割り当て。
+    pub gamepad: Mapping,
+    /// 棚の並べ方。
+    #[serde(deserialize_with = "or_default")]
+    pub shelf: View,
+}
+
+impl Settings {
+    /// 無いときと読めないときは、最初の設定にする。
+    pub fn load(path: &Path) -> Self {
+        fs::read(path)
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    /// 本体の色の番号。
+    pub fn casing(&self) -> usize {
+        let chosen = self.casing.as_deref().and_then(looks::find_color);
+        chosen.or_else(|| looks::find_color(CASING)).unwrap_or(0)
+    }
+
+    pub fn set_casing(&mut self, color: usize) {
+        self.casing = Some(looks::COLORS[color].name.to_owned());
+    }
+
+    /// `before` から変わったことを、記録に残す言い方で返す。棚の並べ方は入れない。
+    pub fn changes(&self, before: &Self) -> Vec<String> {
+        let turned = |name: &str, is_on| {
+            format!("{name}を{}にしました", if is_on { "オン" } else { "オフ" })
+        };
+        let mut changes = Vec::new();
+        if self.games != before.games {
+            let folder = self.games.as_deref().unwrap_or(Path::new(""));
+            changes.push(format!("置き場を「{}」にしました", folder.display()));
+        }
+        if self.is_controller_shown != before.is_controller_shown {
+            changes.push(turned("画面のコントローラー", self.is_controller_shown));
+        }
+        if self.casing != before.casing {
+            let color = looks::COLORS[self.casing()].name;
+            changes.push(format!("本体の色を変えました（{color}）"));
+        }
+        if self.is_bare != before.is_bare {
+            let name = if self.is_bare {
+                "画面だけ"
+            } else {
+                "本体つき"
+            };
+            changes.push(format!("画面の広さを「{name}」にしました"));
+        }
+        if self.is_fullscreen != before.is_fullscreen {
+            changes.push(turned("フル画面", self.is_fullscreen));
+        }
+        if self.gamepad != before.gamepad {
+            changes.push("コントローラーの割り当てを変えました".to_owned());
+        }
+        changes
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        write(path, &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+/// 新しい版の値などで読めない項目だけを、最初の設定にする。ほかの設定まで失わないようにする。
+pub fn or_default<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(
+    from: D,
+) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// 置き場のフォルダが無ければ、作ってから書く。
+pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    write_atomically(path, data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browse::{Arrangement, Order, Tab};
+    use cartbox_core_api::Button;
+    use cartbox_test_support::TestFolder;
+
+    #[test]
+    fn broken_settings_are_replaced() {
+        let folder = TestFolder::new();
+        let path = folder.path().join("data/settings.json");
+        assert_eq!(Settings::load(&path), Settings::default());
+        let mut settings = Settings {
+            games: Some("/ゲーム".into()),
+            is_controller_shown: true,
+            casing: None,
+            is_bare: true,
+            is_fullscreen: false,
+            gamepad: Mapping::default(),
+            shelf: View {
+                tab: Tab::System("gba".to_owned()),
+                order: Order::Name,
+                arrangement: Arrangement::Rows,
+            },
+        };
+        settings.gamepad.assign(Button::East, Button::South);
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), settings);
+        // 知らない項目は、読み飛ばす。
+        fs::write(
+            &path,
+            r#"{"games": "/ゲーム", "is_controller_shown": true, "is_bare": true, "new": 1}"#,
+        )
+        .unwrap();
+        // 前の版のファイルには、割り当てと並べ方が無い。
+        settings.gamepad = Mapping::default();
+        settings.shelf = View::default();
+        assert_eq!(Settings::load(&path), settings);
+        fs::write(&path, "{").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+    }
+
+    #[test]
+    fn unknown_arrangements_do_not_reset_other_settings() {
+        let folder = TestFolder::new();
+        let path = folder.path().join("settings.json");
+        let mut expected = Settings {
+            games: Some("/ゲーム".into()),
+            ..Settings::default()
+        };
+        expected.gamepad.assign(Button::East, Button::South);
+        let mut saved = serde_json::to_value(&expected).unwrap();
+        for (shelf, arrangement) in [
+            (r#"{"order":"new","arrangement":"rows"}"#, Arrangement::Rows),
+            (
+                r#"{"tab":{"new":1},"arrangement":"rows"}"#,
+                Arrangement::Rows,
+            ),
+            (r#"{"arrangement":"new"}"#, Arrangement::Cards),
+            ("1", Arrangement::Cards),
+        ] {
+            saved["shelf"] = serde_json::from_str(shelf).unwrap();
+            fs::write(&path, saved.to_string()).unwrap();
+            expected.shelf.arrangement = arrangement;
+            assert_eq!(Settings::load(&path), expected, "{shelf}");
+        }
+    }
+
+    #[test]
+    fn the_casing_is_black_until_a_known_color_is_chosen() {
+        let mut settings = Settings::default();
+        let black = looks::find_color("black").unwrap();
+        assert_eq!(settings.casing(), black);
+        settings.casing = Some("無い色".to_owned());
+        assert_eq!(settings.casing(), black);
+        for color in 0..looks::COLORS.len() {
+            settings.set_casing(color);
+            assert_eq!(settings.casing(), color);
+        }
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_temporary_file() {
+        let folder = TestFolder::new();
+        let path = folder.path().join("settings.json");
+        // フォルダには、ファイルを上書きできない。
+        fs::create_dir(&path).unwrap();
+        assert!(Settings::default().save(&path).is_err());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+}

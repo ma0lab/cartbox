@@ -1,0 +1,7 @@
+[package]
+name = "cartbox-gb-sound"
+description = "GB と GBA で使う、4つの音を出す部品"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true

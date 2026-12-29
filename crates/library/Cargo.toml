@@ -1,0 +1,15 @@
+[package]
+name = "cartbox-library"
+description = "ゲームの一覧と、ディスクの読み込み、セーブの保存・バックアップ"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cartbox-core-api.workspace = true
+chrono.workspace = true
+crc32fast = "1"
+
+[dev-dependencies]
+cartbox-test-support.workspace = true

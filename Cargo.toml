@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/app", "crates/chips/*", "crates/core-api", "crates/library", "crates/systems/*", "crates/test-support"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.90"
+
+[workspace.dependencies]
+cartbox-core-api = { path = "crates/core-api" }
+cartbox-library = { path = "crates/library" }
+cartbox-gb = { path = "crates/systems/gb" }
+cartbox-gb-sound = { path = "crates/chips/gb-sound" }
+cartbox-scheduler = { path = "crates/chips/scheduler" }
+cartbox-gba = { path = "crates/systems/gba" }
+cartbox-ps1 = { path = "crates/systems/ps1" }
+cartbox-test-support = { path = "crates/test-support" }
+
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.18"
+
+# 最適化なしではテストROMが終わらないため、開発時も最適化する
+[profile.dev]
+opt-level = 2

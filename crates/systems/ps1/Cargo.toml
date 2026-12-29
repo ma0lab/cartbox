@@ -1,0 +1,14 @@
+[package]
+name = "cartbox-ps1"
+description = "PS1 のコア"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cartbox-core-api.workspace = true
+cartbox-scheduler.workspace = true
+
+[dev-dependencies]
+cartbox-test-support.workspace = true
