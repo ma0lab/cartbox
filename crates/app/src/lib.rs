@@ -19,6 +19,7 @@ mod hints;
 mod icons;
 mod journal;
 mod labels;
+mod locale;
 mod log_view;
 mod looks;
 mod mapping;
@@ -58,6 +59,7 @@ use std::time::{Duration, Instant};
 
 use assign::{Assign, Change};
 use cartbox_core_api::{Button, Buttons, Input};
+use cartbox_text::{Language, get, language, set_language, text};
 use controls::{Controls, is_newly_pressed};
 use eframe::egui::{self, Vec2, vec2};
 use hints::{Cap, Hint};
@@ -100,18 +102,19 @@ const DISPLAY_MARGIN: f32 = 80.0;
 const PLAYTIME_INTERVAL: Duration = Duration::from_secs(60);
 /// 棚を出している間に、ゲームパッドの操作を読む間隔。
 const SHELF_INTERVAL: Duration = Duration::from_millis(33);
-/// どの機種にもある、十字キーの名前。
+/// どの機種にもある、十字キーと、その名前のキー。
 const DIRECTIONS: [(Button, &str); 4] = [
-    (Button::Up, "上"),
-    (Button::Down, "下"),
-    (Button::Left, "左"),
-    (Button::Right, "右"),
+    (Button::Up, "direction.up"),
+    (Button::Down, "direction.down"),
+    (Button::Left, "direction.left"),
+    (Button::Right, "direction.right"),
 ];
 /// 棚が後ろにある間に、操作を読み捨て、置き場を読み直す間隔。
 const BACKGROUND_INTERVAL: Duration = Duration::from_secs(1);
 
 /// アプリを動かす。閉じるまで戻らない。
 pub fn run() -> eframe::Result {
+    set_language(locale::language());
     let path = std::env::args_os().nth(1);
     if path.as_ref().is_some_and(|path| path == "--replay") {
         let arguments: Vec<_> = std::env::args().skip(2).collect();
@@ -239,6 +242,10 @@ impl App {
             settings_file,
             ..Self::default()
         };
+        // 置き場を読めないときの文から、選んだ言語にする。
+        if let Some(language) = app.settings.language {
+            set_language(language);
+        }
         app.logged_settings = app.settings.clone();
         app.logged_volume = (app.volume.shown_level(), app.volume.is_muted());
         app.shelf.set_view(app.settings.shelf.clone());
@@ -250,7 +257,7 @@ impl App {
     fn start_journal(&mut self, data: &Path) {
         self.journal = Journal::open(&data.join("logs"));
         if let Some(folder) = &self.settings.games {
-            let text = format!("置き場: {}", folder.display());
+            let text = text!("log.folder", folder = folder.display());
             self.journal.write(Kind::Game, text);
         }
     }
@@ -278,10 +285,11 @@ impl App {
         if let Some(started_at) = self.started_at.take() {
             let seconds = started_at.elapsed().as_secs();
             let name = self.shelf.name(self.game.first());
-            let text = format!(
-                "「{name}」を終わりました（{}分{}秒）",
-                seconds / 60,
-                seconds % 60
+            let text = text!(
+                "log.game_ended",
+                name = name,
+                minutes = seconds / 60,
+                seconds = seconds % 60
             );
             self.journal.write(Kind::Game, text);
         }
@@ -293,7 +301,8 @@ impl App {
         let pressed = buttons.without(self.played_buttons);
         self.played_buttons = buttons;
         let own = systems::info(self.game.first()).map_or(&[][..], |system| system.buttons);
-        let names = DIRECTIONS.iter().chain(own);
+        let directions = DIRECTIONS.map(|(button, key)| (button, get(key)));
+        let names = directions.iter().chain(own);
         for (_, name) in names.filter(|(button, _)| pressed.is_pressed(*button)) {
             self.journal.write(Kind::Action, *name);
         }
@@ -332,7 +341,7 @@ impl App {
     fn toggle_controller(&mut self) {
         let is_shown = !self.settings.is_controller_shown;
         self.settings.is_controller_shown = is_shown;
-        let text = "H を押すと、コントローラーをまた出せます";
+        let text = text!("notice.controller_hidden");
         self.notice = (!is_shown).then(|| (text, Instant::now()));
         self.save_settings();
     }
@@ -345,7 +354,7 @@ impl App {
         if let Some(path) = &self.settings_file
             && let Err(error) = self.settings.save(path)
         {
-            self.report(format!("設定を保存できません: {error}"));
+            self.report(text!("settings.not_saved", error = error));
         }
     }
 
@@ -432,9 +441,9 @@ impl App {
                 self.game = files;
                 self.started_at = Some(Instant::now());
                 self.played_buttons = Buttons::default();
-                let system = systems::info(path).map_or("", |system| system.name);
+                let system = systems::info(path).map_or("", |system| get(system.name));
                 let details = vec![system.to_owned(), self.game.first().display().to_string()];
-                let text = format!("「{}」を始めました", self.shelf.name(path));
+                let text = text!("log.game_started", name = self.shelf.name(path));
                 self.journal.write_with(Kind::Game, text, details);
                 if self.game.count() > 1 {
                     self.remember_disc();
@@ -452,7 +461,7 @@ impl App {
                 }
             }
             Err(error) => {
-                let text = format!("「{}」を始められません", self.shelf.name(path));
+                let text = text!("log.game_not_started", name = self.shelf.name(path));
                 let details = vec![path.display().to_string()];
                 self.journal.write_with(Kind::Error, text, details);
                 self.report(error);
@@ -469,12 +478,12 @@ impl App {
             self.save_label();
         }
         let backups = self.backups.as_deref();
-        let backups = backups.ok_or("バックアップの置き場が見つかりません")?;
+        let backups = backups.ok_or(text!("save.no_backup_folder"))?;
         let (core, saves) = systems::open(files, self.settings.games.as_deref(), backups)?;
         let recorder = self.journal.next_recording().and_then(|path| {
             let recorder = Recorder::new(&path, files, core.as_ref());
             let log = |error: &std::io::Error| {
-                let text = format!("操作の記録を作れません: {error}");
+                let text = text!("log.recording_not_made", error = error);
                 self.journal.write(Kind::Notice, text);
             };
             recorder.inspect_err(log).ok()
@@ -490,7 +499,7 @@ impl App {
         };
         let played = std::mem::take(&mut session.game().played);
         if let Err(error) = self.shelf.add_playtime(self.game.first(), played.as_secs()) {
-            let text = format!("遊んだ時間を残せません: {error}");
+            let text = text!("log.playtime_not_saved", error = error);
             self.journal.write(Kind::Error, text);
         }
     }
@@ -507,7 +516,7 @@ impl App {
                 session.game().core.frame(),
             )
         {
-            let text = format!("ラベルを残せません: {error}");
+            let text = text!("log.label_not_saved", error = error);
             self.journal.write(Kind::Error, text);
         }
         self.shelf.refresh(self.game.first());
@@ -516,7 +525,7 @@ impl App {
     /// 閉じる前に保存する。失敗したら、閉じるのを止めて知らせる。
     fn save_before_close(&mut self, context: &egui::Context) {
         if context.input(|input| input.viewport().close_requested())
-            && !self.can_leave("もう一度閉じると、このまま終わります")
+            && !self.can_leave(text!("leave.close"))
         {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -647,7 +656,8 @@ impl App {
     /// 設定の画面を、`section` から出す。
     fn open_preferences(&mut self, section: Section) {
         self.pause();
-        self.journal.write(Kind::Action, "設定を開きました");
+        self.journal
+            .write(Kind::Action, text!("log.settings_opened"));
         self.preferences = Some(Preferences::new(section));
         // 開くのに押したボタンを、画面で押したことにしない。
         self.held = None;
@@ -676,11 +686,13 @@ impl App {
         let is_playing = self.session.is_some();
         let (mut casing, mut is_bare) = (self.settings.casing(), self.settings.is_bare);
         let mut is_controller_shown = self.settings.is_controller_shown;
-        let before = (casing, is_bare, is_controller_shown);
+        let mut chosen_language = language();
+        let before = (chosen_language, casing, is_bare, is_controller_shown);
         let count = self.game.count();
         let options = preferences::Options {
             is_playing,
             discs: (is_playing && count > 1).then(|| (count, self.game.inserted())),
+            language: &mut chosen_language,
             casing: &mut casing,
             is_bare: &mut is_bare,
             is_fullscreen: self.was_fullscreen,
@@ -694,7 +706,10 @@ impl App {
         let gamepad = self.controls.as_ref().and_then(Controls::gamepad);
         let gamepad = gamepad.map(|_| &self.settings.gamepad);
         let change = preferences.show(context, pressed, gamepad, &mut self.screens, options);
-        if (casing, is_bare, is_controller_shown) != before {
+        if (chosen_language, casing, is_bare, is_controller_shown) != before {
+            if chosen_language != language() {
+                self.choose_language(chosen_language);
+            }
             if casing != self.settings.casing() {
                 self.settings.set_casing(casing);
             }
@@ -719,6 +734,12 @@ impl App {
         context.request_repaint_after(shelf_interval(is_focused));
     }
 
+    /// 言語を変え、次に起動したときのために覚える。
+    fn choose_language(&mut self, language: Language) {
+        set_language(language);
+        self.settings.language = Some(language);
+    }
+
     /// メニューの本体に差さっているカセットを、新しいラベルとディスクのものに替える。
     fn update_menu_cartridge(&mut self, context: &egui::Context) {
         if let Some(menu) = &mut self.menu {
@@ -732,7 +753,7 @@ impl App {
             return;
         };
         if let Err(error) = picker::reveal(&folder) {
-            self.report(format!("フォルダを開けません: {error}"));
+            self.report(text!("settings.folder_not_opened", error = error));
         }
     }
 
@@ -761,7 +782,7 @@ impl App {
             // 前に画面を更新したあとで、進んでいることがある。
             self.screens.update(context, session.game().core.as_ref());
         }
-        self.journal.write(Kind::Action, "メニューを開きました");
+        self.journal.write(Kind::Action, text!("log.menu_opened"));
         let cartridge = self.shelf.playing(&self.game, context);
         self.menu = Some(Menu::new(cartridge));
         self.opened_at = None;
@@ -795,7 +816,7 @@ impl App {
                 }
             }
             Some(menu::Change::PressPower) => {
-                if self.can_leave("もう一度電源ボタンを押すと、このまま棚に戻ります")
+                if self.can_leave(text!("leave.power"))
                     && let Some(menu) = &mut self.menu
                 {
                     menu.turn_off();
@@ -816,11 +837,11 @@ impl App {
             return;
         };
         if !session.game().insert_disc(index) {
-            self.report("ディスクを入れ替えられません".to_owned());
+            self.report(text!("disc.not_swapped").to_owned());
             return;
         }
         self.game.insert(index);
-        let text = format!("{}枚目のディスクを入れました", index + 1);
+        let text = text!("log.disc_inserted", number = index + 1);
         self.journal.write(Kind::Action, text);
         self.remember_disc();
     }
@@ -829,7 +850,7 @@ impl App {
     fn remember_disc(&mut self) {
         if let Err(error) = self.shelf.remember_disc(&self.game) {
             // 次は前のディスクで始まるが、遊ぶのには困らない。
-            let text = format!("入れたディスクを覚えられません: {error}");
+            let text = text!("log.disc_not_remembered", error = error);
             self.journal.write(Kind::Error, text);
         }
     }
@@ -901,7 +922,11 @@ impl App {
                 }
             }
             Some(Request::Added(added)) => {
-                let text = format!("「{}」: {}", sets::stem(&added.game), added.note);
+                let text = text!(
+                    "log.game_added",
+                    name = sets::stem(&added.game),
+                    note = added.note
+                );
                 let details = vec![added.game.display().to_string()];
                 self.journal.write_with(Kind::Game, text, details);
                 self.load_shelf();
@@ -909,7 +934,11 @@ impl App {
                 if !self.shelf.select(&added) && self.error.is_none() {
                     let Added { game, note } = added;
                     let folder = game.parent().unwrap_or(&game);
-                    self.report(format!("「{}」に{note}", folder.display()));
+                    self.report(text!(
+                        "notice.added",
+                        folder = folder.display(),
+                        note = note
+                    ));
                 }
             }
             Some(Request::Settings) => self.open_preferences(Section::Screen),
@@ -952,8 +981,8 @@ impl App {
             if change == trim::Change::Done {
                 match self.shelf.set_screen(self.game.first(), trim) {
                     Ok(()) => {
-                        self.notice = Some(("ラベルに貼りました", Instant::now()));
-                        self.journal.write(Kind::Action, "ラベルに貼りました");
+                        self.notice = Some((text!("notice.label_set"), Instant::now()));
+                        self.journal.write(Kind::Action, text!("notice.label_set"));
                         self.update_menu_cartridge(context);
                     }
                     Err(error) => self.report(error),
@@ -1149,7 +1178,7 @@ fn draw_guide(
     };
     let hint = Hint {
         caps,
-        text: "メニュー",
+        text: text!("pad.menu"),
     };
     let mut painter = painter.clone();
     painter.set_opacity(opacity);
@@ -1253,7 +1282,7 @@ impl eframe::App for App {
             self.journal.write(Kind::Error, error);
         }
         self.log_end();
-        self.journal.write(Kind::Game, "cartbox を終わります");
+        self.journal.write(Kind::Game, text!("log.quit"));
         self.shelf.disconnect_tool();
         // 操作の記録を、最後まで書く。
         self.session = None;
@@ -1465,6 +1494,18 @@ mod tests {
         app.choose_folder(files.0.path().to_owned());
         assert!(app.error.is_none());
         app
+    }
+
+    #[test]
+    fn the_chosen_language_is_remembered() {
+        let files = Files::new();
+        let mut app = app_with_shelf(&files);
+        assert_eq!(app.settings.language, None);
+        // 言語はアプリ全体で1つなので、ほかのテストの文が変わらないよう、いまと同じものを選ぶ。
+        app.choose_language(language());
+        app.save_settings();
+        let app = App::new(Some(files.path("data")));
+        assert_eq!(app.settings.language, Some(language()));
     }
 
     #[test]
@@ -1862,6 +1903,7 @@ mod tests {
         assert!(app.preferences.is_some());
         // 左の項目の、一番上の「このゲーム」。
         tap(&mut app, &context, Key::A);
+        tap(&mut app, &context, Key::A);
         tap(&mut app, &context, Key::X);
         assert!(app.trim.is_some());
         update(&mut app, &context, &[key(Key::Enter, true)]);
@@ -2190,16 +2232,11 @@ mod tests {
         app.log_error();
         let logged = logged(&app);
         let position = |text: &str| logged.iter().position(|one| one.contains(text));
-        let order = [
-            "「a」を始めました",
-            "A",
-            "メニューを開きました",
-            "「a」を終わりました",
-        ];
+        let order = ["Started “a”", "A", "Opened the menu", "Ended “a”"];
         let order =
             order.map(|text| position(text).unwrap_or_else(|| panic!("{text}: {logged:?}")));
         assert!(order.is_sorted(), "{logged:?}");
-        assert!(position("保存しました").is_some(), "{logged:?}");
+        assert!(position("Saved").is_some(), "{logged:?}");
         assert_eq!(logged.iter().filter(|text| *text == "A").count(), 1);
         let errors = app.journal.entries(|kind| kind == Kind::Error);
         assert_eq!(errors.len(), 2, "{errors:?}");
@@ -2245,7 +2282,7 @@ mod tests {
         tap(&mut app, &context, Key::ArrowRight);
         assert!(app.settings.is_bare && app.settings.casing.is_none());
         let logged = logged(&app);
-        let expected = ["設定を開きました", "画面の広さを「画面だけ」にしました"];
+        let expected = ["Opened settings", "Changed the view to “Screen only”"];
         assert!(logged.ends_with(&expected.map(str::to_owned)), "{logged:?}");
     }
 
@@ -2442,7 +2479,7 @@ mod tests {
         update(&mut app, &context, &[]);
         let (notice, _) = app.error.take().unwrap();
         let folder = folders[0].join("PS1");
-        assert_eq!(notice, format!("「{}」に足しました", folder.display()));
+        assert_eq!(notice, format!("“{}”: 足しました", folder.display()));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/chips/*", "crates/core-api", "crates/library", "crates/systems/*", "crates/test-support"]
+members = ["crates/app", "crates/chips/*", "crates/core-api", "crates/library", "crates/systems/*", "crates/test-support", "crates/text"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,7 @@ cartbox-scheduler = { path = "crates/chips/scheduler" }
 cartbox-gba = { path = "crates/systems/gba" }
 cartbox-ps1 = { path = "crates/systems/ps1" }
 cartbox-test-support = { path = "crates/test-support" }
+cartbox-text = { path = "crates/text" }
 
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1", features = ["derive"] }

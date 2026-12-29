@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 cartbox-core-api.workspace = true
+cartbox-text.workspace = true
 chrono.workspace = true
 crc32fast = "1"
 

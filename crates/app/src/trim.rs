@@ -1,6 +1,7 @@
 //! ゲームの画面から、カセットのラベルにする範囲を選ぶ画面。
 
 use cartbox_core_api::{Button, Buttons, Frame};
+use cartbox_text::text;
 use eframe::egui::{
     self, Color32, ColorImage, Context, CursorIcon, Key, Painter, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextureOptions, Vec2, pos2, vec2,
@@ -170,8 +171,8 @@ impl Trim {
             let painter = ui.painter().clone();
             draw_wall(&painter, area);
             let title = pos2(area.center().x, area.top() + 22.0);
-            draw_text(&painter, title, "ラベルにする範囲", 20.0, TEXT);
-            let note = "枠をドラッグして動かし、角をドラッグして大きさを変えます";
+            draw_text(&painter, title, text!("trim.title"), 20.0, TEXT);
+            let note = text!("trim.note");
             draw_text(&painter, title + vec2(0.0, 25.0), note, 13.0, FAINT);
 
             let size = vec2(size[0] as f32, size[1] as f32);
@@ -206,8 +207,20 @@ impl Trim {
 
             let mut clicked = None;
             for (place, change, text, fill, ink) in [
-                (places.done, Change::Done, "貼る", HIGHLIGHT, INK),
-                (places.cancel, Change::Cancel, "やめる", PANEL, TEXT),
+                (
+                    places.done,
+                    Change::Done,
+                    text!("trim.done"),
+                    HIGHLIGHT,
+                    INK,
+                ),
+                (
+                    places.cancel,
+                    Change::Cancel,
+                    text!("common.cancel"),
+                    PANEL,
+                    TEXT,
+                ),
             ] {
                 // キーボードで選べるようにすると、Enter が、決めるのとクリックの両方になる。
                 let response = ui.interact(place, ui.id().with(text), Sense::CLICK);
@@ -405,13 +418,16 @@ fn draw_handles(painter: &Painter, range: Rect) {
 fn draw_hints(painter: &Painter, area: Rect, gamepad: Option<&Mapping>) {
     let cap = |button, key| Cap::of(button, key, gamepad);
     let caps = [
-        (vec![cap(Button::Up, "矢印キー")], "動かす"),
+        (
+            vec![cap(Button::Up, text!("trim.arrows"))],
+            text!("trim.move"),
+        ),
         (
             vec![cap(Button::L1, "A"), cap(Button::R1, "S")],
-            "広く・狭く",
+            text!("trim.resize"),
         ),
-        (vec![cap(Button::East, "Enter")], "貼る"),
-        (vec![cap(Button::South, "Esc")], "やめる"),
+        (vec![cap(Button::East, "Enter")], text!("trim.done")),
+        (vec![cap(Button::South, "Esc")], text!("common.cancel")),
     ];
     let hints = caps.each_ref().map(|(caps, text)| Hint { caps, text });
     let widths = hints.each_ref().map(|hint| hint.width(painter));

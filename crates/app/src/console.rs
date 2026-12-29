@@ -1,5 +1,6 @@
 //! 画面の下にある、ゲーム機の本体。カセットを差し込む口と、電源などの押しボタンがある。
 
+use cartbox_text::text;
 use eframe::egui::{
     Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
@@ -166,8 +167,15 @@ impl Console {
     /// 電源ボタン。`is_ready` でなければ、暗くする。押されたら `true`。
     pub fn show_power(&self, ui: &Ui, is_ready: bool, is_on: bool) -> bool {
         let ink = if is_ready { BUTTON_INK } else { OFF };
-        let response = push_button(ui, self.power(), Icon::Power, ink, "電源", is_on);
-        is_chosen(response, "電源", is_on)
+        let response = push_button(
+            ui,
+            self.power(),
+            Icon::Power,
+            ink,
+            text!("console.power"),
+            is_on,
+        );
+        is_chosen(response, text!("console.power"), is_on)
     }
 
     /// 右から `index` 番目の押しボタン。マウスを乗せると、`name` が出る。押されたら `true`。

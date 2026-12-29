@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use cartbox_library::write_atomically;
+use cartbox_text::{Language, text};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -17,6 +18,9 @@ const CASING: &str = "black";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// 選んだ言語。選んでいなければ、OS の言語に合わせる。
+    #[serde(deserialize_with = "or_default")]
+    pub language: Option<Language>,
     /// ゲームを入れているフォルダ。
     pub games: Option<PathBuf>,
     /// 画面のコントローラーを出す。
@@ -56,33 +60,43 @@ impl Settings {
     /// `before` から変わったことを、記録に残す言い方で返す。棚の並べ方は入れない。
     pub fn changes(&self, before: &Self) -> Vec<String> {
         let turned = |name: &str, is_on| {
-            format!("{name}を{}にしました", if is_on { "オン" } else { "オフ" })
+            if is_on {
+                text!("log.turned_on", name = name)
+            } else {
+                text!("log.turned_off", name = name)
+            }
         };
         let mut changes = Vec::new();
         if self.games != before.games {
             let folder = self.games.as_deref().unwrap_or(Path::new(""));
-            changes.push(format!("置き場を「{}」にしました", folder.display()));
+            changes.push(text!("log.folder_changed", folder = folder.display()));
+        }
+        if let Some(language) = self.language.filter(|_| self.language != before.language) {
+            changes.push(text!("log.language_changed", name = language.name()));
         }
         if self.is_controller_shown != before.is_controller_shown {
-            changes.push(turned("画面のコントローラー", self.is_controller_shown));
+            changes.push(turned(
+                text!("settings.on_screen"),
+                self.is_controller_shown,
+            ));
         }
         if self.casing != before.casing {
             let color = looks::COLORS[self.casing()].name;
-            changes.push(format!("本体の色を変えました（{color}）"));
+            changes.push(text!("log.casing_changed", color = color));
         }
         if self.is_bare != before.is_bare {
             let name = if self.is_bare {
-                "画面だけ"
+                text!("settings.screen_only")
             } else {
-                "本体つき"
+                text!("settings.with_casing")
             };
-            changes.push(format!("画面の広さを「{name}」にしました"));
+            changes.push(text!("log.size_changed", name = name));
         }
         if self.is_fullscreen != before.is_fullscreen {
-            changes.push(turned("フル画面", self.is_fullscreen));
+            changes.push(turned(text!("settings.fullscreen"), self.is_fullscreen));
         }
         if self.gamepad != before.gamepad {
-            changes.push("コントローラーの割り当てを変えました".to_owned());
+            changes.push(text!("log.assign_changed").to_owned());
         }
         changes
     }
@@ -121,6 +135,7 @@ mod tests {
         let path = folder.path().join("data/settings.json");
         assert_eq!(Settings::load(&path), Settings::default());
         let mut settings = Settings {
+            language: Some(Language::Japanese),
             games: Some("/ゲーム".into()),
             is_controller_shown: true,
             casing: None,
@@ -139,7 +154,7 @@ mod tests {
         // 知らない項目は、読み飛ばす。
         fs::write(
             &path,
-            r#"{"games": "/ゲーム", "is_controller_shown": true, "is_bare": true, "new": 1}"#,
+            r#"{"language": "ja", "games": "/ゲーム", "is_controller_shown": true, "is_bare": true, "new": 1}"#,
         )
         .unwrap();
         // 前の版のファイルには、割り当てと並べ方が無い。
@@ -148,6 +163,24 @@ mod tests {
         assert_eq!(Settings::load(&path), settings);
         fs::write(&path, "{").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
+    }
+
+    #[test]
+    fn an_unknown_language_does_not_reset_other_settings() {
+        let folder = TestFolder::new();
+        let path = folder.path().join("settings.json");
+        for language in ["\"fr\"", "null", "1"] {
+            fs::write(
+                &path,
+                format!(r#"{{"language": {language}, "is_bare": true}}"#),
+            )
+            .unwrap();
+            let settings = Settings::load(&path);
+            assert!(
+                settings.language.is_none() && settings.is_bare,
+                "{language}"
+            );
+        }
     }
 
     #[test]

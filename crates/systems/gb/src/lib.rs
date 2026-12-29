@@ -33,7 +33,7 @@ pub enum Model {
 
 static INFO: SystemInfo = SystemInfo {
     id: "gb",
-    name: "ゲームボーイ",
+    name: "system.gb",
     extensions: &["gb", "gbc"],
     cartridge_size: (57.0, 65.0),
     cartridge_shape: CartridgeShape::Notched,
@@ -175,7 +175,9 @@ mod tests {
         machine.bus.write(0xFFFF, 0);
         machine.run_frame(&Input::default());
         let status = machine.status();
-        assert!(status[0].starts_with("CPU PC0101 ") && status[0].ends_with("割り込み待ち"));
+        assert!(
+            status[0].starts_with("CPU PC0101 ") && status[0].ends_with("waiting for an interrupt")
+        );
         assert!(status[1].starts_with("IE00 "), "{status:?}");
     }
 

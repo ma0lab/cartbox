@@ -5,6 +5,7 @@ use crate::{Button, Core, LoadError, Media};
 pub struct SystemInfo {
     /// フォルダ名やセーブの置き場にも使うID（例: `gba`）。
     pub id: &'static str,
+    /// 名前の、`cartbox_text` のキー。
     pub name: &'static str,
     /// 対応する拡張子。小文字で、点は付けない。
     pub extensions: &'static [&'static str],

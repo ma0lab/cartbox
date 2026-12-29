@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use cartbox_core_api::{Clock, Core, Input};
 use cartbox_library::{Changes, Error, Saves};
+use cartbox_text::text;
 use chrono::Local;
 use eframe::egui;
 
@@ -119,7 +120,7 @@ impl Shared {
             game.observer.journal().clone()
         };
         if has_changed && result.is_ok() {
-            journal.write(Kind::Save, "保存しました");
+            journal.write(Kind::Save, text!("log.saved"));
         }
         result
     }
@@ -270,7 +271,7 @@ impl Output {
             }
             Err(error) => {
                 if self.failed_at.replace(Instant::now()).is_none() {
-                    shared.game().sound_error = Some(format!("音を出せません: {error}"));
+                    shared.game().sound_error = Some(text!("sound.failed", error = error));
                 }
             }
         }

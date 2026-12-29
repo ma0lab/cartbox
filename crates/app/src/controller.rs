@@ -1,6 +1,7 @@
 //! ゲームの画面の下に出すコントローラー。どのキーがどのボタンかを見せ、マウスでも押せる。
 
 use cartbox_core_api::{Button, Buttons};
+use cartbox_text::{get, text};
 use eframe::egui::{
     self, Color32, Context, CornerRadius, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
     pos2, vec2,
@@ -49,30 +50,31 @@ const RED: Color32 = Color32::from_rgb(0xA6, 0x3A, 0x5B);
 const BLACK: Color32 = Color32::from_rgb(0x17, 0x19, 0x20);
 const LIT: Color32 = Color32::from_rgb(0xFF, 0xC4, 0x4D);
 
+/// ボタン以外のキーの案内。文は、キーで持つ。
 const HINTS: [Hint<'static>; 6] = [
     Hint {
         caps: &[Cap::Key("Esc")],
-        text: "メニュー",
+        text: "controller.menu",
     },
     Hint {
         caps: &[Cap::Key("9"), Cap::Key("0")],
-        text: "音量",
+        text: "controller.volume",
     },
     Hint {
         caps: &[Cap::Key("M")],
-        text: "消音",
+        text: "controller.mute",
     },
     Hint {
         caps: &[Cap::Key("T")],
-        text: "ラベルにする",
+        text: "controller.label",
     },
     Hint {
         caps: &[Cap::Key("C")],
-        text: "割り当て",
+        text: "controller.assign",
     },
     Hint {
         caps: &[Cap::Key("H")],
-        text: "隠す",
+        text: "controller.hide",
     },
 ];
 
@@ -129,8 +131,8 @@ fn is_shoulder(button: Button) -> bool {
 /// 多くのゲームでの働き。
 fn action(button: Button) -> Option<&'static str> {
     match button {
-        Button::East => Some("決定"),
-        Button::South => Some("もどる"),
+        Button::East => Some(text!("common.confirm")),
+        Button::South => Some(text!("common.back")),
         _ => None,
     }
 }
@@ -249,7 +251,7 @@ fn places(pad: Rect, buttons: &[(Button, &'static str)], has_tilt: bool) -> Vec<
         let (_, rect) = round(-1.0, 2.0);
         places.push(Place {
             button: HOP,
-            name: "はねる",
+            name: text!("controller.hop"),
             shape: Shape::Hop,
             rect,
         });
@@ -316,10 +318,10 @@ impl Place {
                     painter.rect_filled(middle, 0.0, CROSS);
                     let below = center + vec2(0.0, ARM / 2.0 + 11.0);
                     let text = match (gamepad.is_some(), has_tilt) {
-                        (true, false) => "十字キーで移動",
-                        (false, false) => "矢印キーで移動",
-                        (true, true) => "左スティックで傾ける",
-                        (false, true) => "矢印キーで傾ける",
+                        (true, false) => text!("controller.move_pad"),
+                        (false, false) => text!("controller.move_keys"),
+                        (true, true) => text!("controller.tilt_stick"),
+                        (false, true) => text!("controller.tilt_keys"),
                     };
                     draw_text(painter, below, text, 12.0, FAINT);
                 }
@@ -438,12 +440,16 @@ fn outer_corners(direction: Vec2, radius: u8) -> CornerRadius {
 /// ボタン以外のキーの案内を、左右いっぱいに並べる。
 fn draw_hints(painter: &Painter, area: Rect) {
     painter.rect_filled(area, 0.0, FLOOR);
-    let widths = HINTS.each_ref().map(|hint| hint.width(painter));
+    let hints = HINTS.map(|hint| Hint {
+        text: get(hint.text),
+        ..hint
+    });
+    let widths = hints.each_ref().map(|hint| hint.width(painter));
     // 狭いウィンドウでは、端の余白を減らして入れる。
     let width = (MAX_WIDTH - 2.0 * MARGIN).min(area.width() - 24.0);
-    let gap = (width - widths.iter().sum::<f32>()) / (HINTS.len() - 1) as f32;
+    let gap = (width - widths.iter().sum::<f32>()) / (hints.len() - 1) as f32;
     let mut left = pos2(area.center().x - width / 2.0, area.center().y);
-    for (hint, width) in HINTS.iter().zip(widths) {
+    for (hint, width) in hints.iter().zip(widths) {
         hint.draw(painter, left, FAINT);
         left.x += width + gap;
     }

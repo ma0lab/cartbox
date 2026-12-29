@@ -1,6 +1,7 @@
 //! カセットの見た目を変える画面。
 
 use cartbox_core_api::{Button, Buttons};
+use cartbox_text::text;
 use eframe::egui::{
     self, Align, Align2, Context, CornerRadius, FontId, Id, Key, Painter, Pos2, Rect, Sense,
     Shadow, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
@@ -258,7 +259,7 @@ impl Customize {
             let places = Places::new(ui.max_rect(), discs);
             let painter = ui.painter().clone();
             draw_wall(&painter, ui.max_rect());
-            draw_text(&painter, places.title, "カセットの見た目", 20.0, TEXT);
+            draw_text(&painter, places.title, text!("customize.title"), 20.0, TEXT);
             let caption = |place: Rect, text: &str| {
                 let left = place.left_top() - vec2(0.0, 8.0);
                 let font = FontId::proportional(13.0);
@@ -266,7 +267,7 @@ impl Customize {
             };
 
             let mut clicked = None;
-            caption(places.name, "名前（ファイルの名前は変わりません）");
+            caption(places.name, text!("customize.name"));
             painter.rect_filled(places.name, 8.0, PANEL);
             let edit = egui::TextEdit::singleline(&mut self.name)
                 .id(name_id())
@@ -282,7 +283,7 @@ impl Customize {
             let is_changed = !name.is_empty() && name != default_name.trim();
             look.name = is_changed.then(|| name.to_owned());
 
-            caption(places.color, "色");
+            caption(places.color, text!("customize.color"));
             let color = look.color(self.standard_color);
             for (index, shell) in COLORS.iter().enumerate() {
                 let center = places.swatch(index);
@@ -299,12 +300,12 @@ impl Customize {
                 }
             }
 
-            caption(places.pick, "ラベルの絵");
+            caption(places.pick, text!("customize.label"));
             for (place, item, text) in [
-                (places.pick, Item::Pick, "画像を選ぶ"),
-                (places.screen, Item::Screen, "遊んだ画面"),
-                (places.reset, Item::Reset, "元に戻す"),
-                (places.close, Item::Close, "閉じる"),
+                (places.pick, Item::Pick, text!("customize.pick")),
+                (places.screen, Item::Screen, text!("customize.screen")),
+                (places.reset, Item::Reset, text!("customize.reset")),
+                (places.close, Item::Close, text!("common.close")),
             ] {
                 let response = ui.interact(place, ui.id().with(text), Sense::CLICK);
                 painter.rect_filled(place, 8.0, PANEL);
@@ -316,7 +317,7 @@ impl Customize {
             }
 
             if let Some(count) = discs {
-                caption(places.disc(0), "ディスク");
+                caption(places.disc(0), text!("customize.discs"));
                 if let Some(item) = show_discs(ui, &places, count) {
                     self.selected = item;
                     clicked = Some(item);
@@ -375,7 +376,7 @@ impl Customize {
             ui.painter().add(shadow.as_shape(list, radius));
             ui.painter().rect_filled(list, radius, TEXT);
             if spares.is_empty() {
-                let text = "ほかのディスクがありません";
+                let text = text!("customize.no_spares");
                 draw_text(ui.painter(), list.center(), text, 13.0, INK);
                 return;
             }
@@ -441,7 +442,7 @@ fn show_discs(ui: &Ui, places: &Places, count: usize) -> Option<Item> {
         painter.rect_filled(place, 8.0, PANEL);
         let text = if is_wide {
             draw_small_disc(painter, place.left_center() + vec2(20.0, 0.0), 9.0, PANEL);
-            format!("{}枚目", index + 1)
+            text!("disc.number", number = index + 1)
         } else {
             (index + 1).to_string()
         };
@@ -468,7 +469,11 @@ fn show_discs(ui: &Ui, places: &Places, count: usize) -> Option<Item> {
     for item in disc_items(count) {
         let place = places.of(item);
         if item == Item::Add {
-            let text = if is_wide { "＋ 足す" } else { "＋" };
+            let text = if is_wide {
+                text!("customize.add_disc")
+            } else {
+                "＋"
+            };
             painter.rect_filled(place, 8.0, PANEL);
             draw_text(painter, place.center(), text, 14.0, TEXT);
         }

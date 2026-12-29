@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cartbox_core_api::{Core, Input};
+use cartbox_text::text;
 
 use crate::journal::{Journal, Kind};
 use crate::recording::{Recorder, checksum, second};
@@ -75,7 +76,7 @@ impl Observer {
         self.still_checks += 1;
         // 同じ画面が続く間は、1回だけ知らせる。
         if self.still_checks == STILL_CHECKS {
-            let text = format!("画面が{STILL_CHECKS}秒変わっていません。止まったかもしれません");
+            let text = text!("log.still", seconds = STILL_CHECKS);
             self.journal.write_with(Kind::Notice, text, core.status());
         }
     }
@@ -97,13 +98,10 @@ impl Observer {
         let is_new = speed.told_at.is_none_or(|at| at.elapsed() >= LATE_INTERVAL);
         if speed.late >= LATE_FRAMES && is_new {
             speed.told_at = Some(Instant::now());
-            let text = format!(
-                "処理が間に合っていません（{SPEED_FRAMES}コマのうち{}コマ）",
-                speed.late
-            );
-            let longest = format!(
-                "一番長いコマ: {:.1}ミリ秒",
-                1000.0 * speed.longest.as_secs_f64()
+            let text = text!("log.slow", total = SPEED_FRAMES, late = speed.late);
+            let longest = text!(
+                "log.longest_frame",
+                time = format!("{:.1}", 1000.0 * speed.longest.as_secs_f64())
             );
             self.journal.write_with(Kind::Notice, text, vec![longest]);
         }
@@ -118,7 +116,7 @@ impl Observer {
             // 書き終わるのを待つので、ゲームを止めないよう、別のスレッドで捨てる。
             let recorder = self.recorder.take();
             thread::spawn(move || drop(recorder));
-            let text = format!("操作の記録を、途中でやめました: {error}");
+            let text = text!("log.recording_stopped", error = error);
             self.journal.write(Kind::Notice, text);
         }
     }

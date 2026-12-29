@@ -5,6 +5,7 @@ use std::io;
 use std::path::Path;
 
 use cartbox_core_api::Frame;
+use cartbox_text::text;
 use eframe::egui::{Rect, Vec2, vec2};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageReader};
@@ -18,7 +19,7 @@ const SIZE: u32 = 512;
 pub fn store(source: &Path, to: &Path) -> Result<(), String> {
     let picture = read(source)
         .or_else(|| convert(source))
-        .ok_or("この画像は読めません。PNG か JPEG の画像を選んでください")?;
+        .ok_or(text!("cover.unreadable"))?;
     let picture = if picture.width().max(picture.height()) > SIZE {
         picture.resize(SIZE, SIZE, FilterType::Triangle)
     } else {
@@ -50,7 +51,7 @@ pub fn store_screen(frame: Frame<'_>, range: Rect, to: &Path) -> Result<(), Stri
 fn write(width: u32, height: u32, pixels: &[u8], to: &Path) -> Result<(), String> {
     labels::encode(width, height, pixels)
         .and_then(|data| settings::write(to, &data))
-        .map_err(|error| format!("ラベルの画像を保存できません: {error}"))
+        .map_err(|error| text!("cover.not_saved", error = error))
 }
 
 /// `screen` に入る、縦横の比が `ratio` の、一番大きい四角。
@@ -71,7 +72,7 @@ impl Extended {
     pub fn new(frame: Frame<'_>, ratio: f32) -> Result<Self, String> {
         // 暗転の途中などに押したもの。
         if labels::is_blank(frame) {
-            return Err("1色だけの画面は、ラベルにできません".to_owned());
+            return Err(text!("cover.blank").to_owned());
         }
         let stretched = labels::stretched(frame);
         let frame = stretched.as_ref().map_or(frame, labels::frame);
@@ -130,7 +131,7 @@ fn color_near(frame: Frame<'_>, at: [usize; 2], corner: [usize; 2]) -> [u8; 3] {
 pub fn remove(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(format!("ラベルの画像を消せません: {error}"))
+            Err(text!("cover.not_removed", error = error))
         }
         _ => Ok(()),
     }

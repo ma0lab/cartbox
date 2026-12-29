@@ -1,5 +1,7 @@
 use std::fmt;
 
+use cartbox_text::text;
+
 /// カセットのセーブのID。
 pub const CARTRIDGE_SAVE: &str = "cartridge";
 
@@ -28,11 +30,12 @@ pub enum SaveError {
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownId => write!(f, "このゲームに無いセーブです"),
-            Self::WrongSize { expected, actual } => write!(
-                f,
-                "セーブの大きさが違います（必要: {expected}バイト、実際: {actual}バイト）"
-            ),
+            Self::UnknownId => f.write_str(text!("save.unknown")),
+            Self::WrongSize { expected, actual } => f.write_str(&text!(
+                "save.wrong_size",
+                expected = expected,
+                actual = actual
+            )),
         }
     }
 }

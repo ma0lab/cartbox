@@ -4,21 +4,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{io, thread};
 
+use cartbox_text::text;
 /// この OS で、選ぶ画面を出せるか。出せなければ、ドラッグしてもらう。
 pub const IS_AVAILABLE: bool = cfg!(target_os = "macos");
 
 /// 選ばずに閉じたときは `None`。選び終わるまで待つ。
 pub fn pick_folder() -> Option<PathBuf> {
-    pick(
-        true,
-        "ゲームのファイルを入れているフォルダを選んでください",
-        "ここにする",
-    )
+    pick(true, text!("picker.games"), text!("picker.use_folder"))
 }
 
 /// 選ばずに閉じたときは `None`。選び終わるまで待つ。
 pub fn pick_picture() -> Option<PathBuf> {
-    pick(false, "カセットのラベルに貼る画像を選んでください", "貼る")
+    pick(false, text!("picker.label"), text!("picker.use_image"))
 }
 
 /// `folder` を、OS のフォルダの画面で開く。

@@ -13,6 +13,8 @@ pub enum Icon {
     Screen,
     Cartridge,
     Settings,
+    /// 経線と緯線のある球。
+    Globe,
     /// 点と線を並べたもの。
     Log,
     /// 受け皿に入れる矢印。
@@ -96,6 +98,17 @@ impl Icon {
                     line(&[[-1.0, y], [knob - 0.32, y]]);
                     line(&[[knob + 0.32, y], [1.0, y]]);
                     painter.circle_stroke(at([knob, y]), radius * 0.32, stroke);
+                }
+            }
+            Self::Globe => {
+                painter.circle_stroke(center, radius, stroke);
+                line(&[[-1.0, 0.0], [1.0, 0.0]]);
+                for width in [-0.45, 0.45] {
+                    let points = (0..=16).map(|index| {
+                        let angle = std::f32::consts::PI * index as f32 / 16.0;
+                        at([width * angle.sin(), -angle.cos()])
+                    });
+                    painter.line(points.collect(), stroke);
                 }
             }
             Self::Log => {

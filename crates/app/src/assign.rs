@@ -1,6 +1,7 @@
 //! ゲームパッドの割り当てを変える画面。
 
 use cartbox_core_api::{Button, Buttons};
+use cartbox_text::text;
 use eframe::egui::{
     self, Align2, Context, FontId, Key, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -148,13 +149,13 @@ impl Assign {
             draw_wall(ui.painter(), area);
             let places = places(area, items.len());
             let title = pos2(area.center().x, places[0].top() - HEADING_HEIGHT + 26.0);
-            draw_text(ui.painter(), title, "コントローラーの割り当て", 20.0, TEXT);
+            draw_text(ui.painter(), title, text!("assign.title"), 20.0, TEXT);
             let note = if !is_connected {
-                "コントローラーが見つかりません。つなぐと、変えられます"
+                text!("assign.no_gamepad")
             } else if self.is_waiting {
-                "使いたいボタンを、コントローラーで押してください（Esc でやめる）"
+                text!("assign.waiting")
             } else {
-                "変えたいボタンを選んでください。十字キーは、左のスティックでも動きます"
+                text!("assign.note")
             };
             draw_text(ui.painter(), title + vec2(0.0, 27.0), note, 13.0, FAINT);
 
@@ -234,15 +235,15 @@ fn draw_item(ui: &Ui, place: Rect, item: Item, mapping: &Mapping, is_waiting: bo
             painter.text(left, Align2::LEFT_CENTER, name, font, text);
             let center = pos2(place.left() + place.width() * 0.62, place.center().y);
             if is_waiting {
-                draw_text(painter, center, "ボタンを押してください", 14.0, text);
+                draw_text(painter, center, text!("assign.press"), 14.0, text);
             } else {
                 let name = mapping::source_name(mapping.source(target));
                 Cap::Key(name).draw(painter, center);
             }
             return;
         }
-        Item::Reset => "最初の設定に戻す",
-        Item::Close => "閉じる",
+        Item::Reset => text!("assign.reset"),
+        Item::Close => text!("common.close"),
     };
     draw_text(painter, place.center(), name, 14.0, text);
 }

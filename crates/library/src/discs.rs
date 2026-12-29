@@ -8,6 +8,7 @@ use std::{error, fmt};
 use cartbox_core_api::{
     DATA_SIZE, Disc, LEAD_IN, SECTOR_SIZE, SECTORS_PER_SECOND, Track, TrackKind, disc_time,
 };
+use cartbox_text::text;
 
 /// データのセクターの先頭にある印。
 const SYNC: [u8; 12] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0];
@@ -33,22 +34,22 @@ impl fmt::Display for DiscError {
         match self {
             Self::Read(path, error) => {
                 let name = path.file_name().unwrap_or(path.as_os_str());
-                write!(f, "「{}」を読めません: {error}", name.to_string_lossy())
+                f.write_str(&text!(
+                    "disc.unreadable",
+                    name = name.to_string_lossy(),
+                    error = error
+                ))
             }
             Self::Invalid(line, reason) => {
-                write!(f, "ディスクの目次の{line}行目を読めません: {reason}")
+                f.write_str(&text!("disc.bad_line", line = line, reason = reason))
             }
             Self::Unsupported(line, kind) => {
-                write!(
-                    f,
-                    "ディスクの目次の{line}行目の「{kind}」には、まだ対応していません"
-                )
+                f.write_str(&text!("disc.unknown_kind", line = line, kind = kind))
             }
-            Self::Empty => write!(f, "ディスクの目次に、中身が書かれていません"),
-            Self::Truncated { file, track } => write!(
-                f,
-                "「{file}」が途中で切れています。{track}番目のトラックが入っていません"
-            ),
+            Self::Empty => f.write_str(text!("disc.empty_sheet")),
+            Self::Truncated { file, track } => {
+                f.write_str(&text!("disc.cut_off", file = file, track = track))
+            }
         }
     }
 }
@@ -248,12 +249,11 @@ fn parse(sheet: &str) -> Result<(Vec<String>, Vec<Entry>), DiscError> {
         let time = |index| {
             word(index)
                 .and_then(sectors)
-                .ok_or(invalid("時間が違います"))
+                .ok_or(invalid(text!("cue.bad_time")))
         };
         match command.as_str() {
             "FILE" => {
-                let (name, kind) =
-                    file_and_kind(line).ok_or(invalid("ファイルの名前がありません"))?;
+                let (name, kind) = file_and_kind(line).ok_or(invalid(text!("cue.no_file_name")))?;
                 if !kind.eq_ignore_ascii_case("BINARY") {
                     return Err(DiscError::Unsupported(line_number, kind.to_owned()));
                 }
@@ -266,9 +266,9 @@ fn parse(sheet: &str) -> Result<(Vec<String>, Vec<Entry>), DiscError> {
                 let number = word(1)
                     .and_then(|number| number.parse().ok())
                     .filter(|number| (1..=99).contains(number))
-                    .ok_or(invalid("トラックの番号が違います"))?;
+                    .ok_or(invalid(text!("cue.bad_track")))?;
                 if entries.last().is_some_and(|last| last.number >= number) {
-                    return Err(invalid("トラックの番号が、順に並んでいません"));
+                    return Err(invalid(text!("cue.track_order")));
                 }
                 let kind = word(2).unwrap_or_default().to_ascii_uppercase();
                 let (kind, layout) = match kind.as_str() {
@@ -282,7 +282,7 @@ fn parse(sheet: &str) -> Result<(Vec<String>, Vec<Entry>), DiscError> {
                     file: files
                         .len()
                         .checked_sub(1)
-                        .ok_or(invalid("先にファイルの行がありません"))?,
+                        .ok_or(invalid(text!("cue.no_file")))?,
                     number,
                     kind,
                     layout,
@@ -293,9 +293,7 @@ fn parse(sheet: &str) -> Result<(Vec<String>, Vec<Entry>), DiscError> {
                 });
             }
             "PREGAP" | "POSTGAP" | "INDEX" => {
-                let entry = entries
-                    .last_mut()
-                    .ok_or(invalid("先にトラックの行がありません"))?;
+                let entry = entries.last_mut().ok_or(invalid(text!("cue.no_track")))?;
                 match (command.as_str(), word(1).and_then(|n| n.parse().ok())) {
                     ("PREGAP", _) => entry.pregap = time(1)?,
                     ("POSTGAP", _) => entry.postgap = time(1)?,
@@ -303,11 +301,11 @@ fn parse(sheet: &str) -> Result<(Vec<String>, Vec<Entry>), DiscError> {
                     (_, Some(1)) => entry.start = Some(time(2)?),
                     // 曲の中の区切り。使うゲームは無い。
                     (_, Some(2..=99)) => {}
-                    _ => return Err(invalid("番号が違います")),
+                    _ => return Err(invalid(text!("cue.bad_index"))),
                 }
                 let is_ordered = entry.gap_start <= entry.start || entry.start.is_none();
                 if !is_ordered {
-                    return Err(invalid("位置が、順に並んでいません"));
+                    return Err(invalid(text!("cue.index_order")));
                 }
             }
             // 題名や注釈など。
@@ -321,12 +319,10 @@ fn parse(sheet: &str) -> Result<(Vec<String>, Vec<Entry>), DiscError> {
     let mut end = (0, 0);
     for entry in &entries {
         let invalid = |reason| DiscError::Invalid(line_count, reason);
-        let start = entry
-            .start
-            .ok_or(invalid("始まりの位置の無いトラックがあります"))?;
+        let start = entry.start.ok_or(invalid(text!("cue.no_start")))?;
         let first = (entry.file, entry.gap_start.unwrap_or(start));
         if first < end {
-            return Err(invalid("トラックの位置が、順に並んでいません"));
+            return Err(invalid(text!("cue.position_order")));
         }
         end = (entry.file, start);
     }
@@ -556,9 +552,9 @@ mod tests {
         let sheet = "FILE a.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n\
             TRACK 02 AUDIO\nINDEX 00 00:00:02\nINDEX 01 00:00:04";
         for (sectors, expected) in [
-            (0, Some("1番目")),
-            (2, Some("2番目")),
-            (4, Some("2番目")),
+            (0, Some("Track 1 ")),
+            (2, Some("Track 2 ")),
+            (4, Some("Track 2 ")),
             (5, None),
         ] {
             write_sectors(&folder.path().join("a.bin"), sectors, SECTOR_SIZE);
@@ -566,7 +562,7 @@ mod tests {
             match expected {
                 Some(expected) => {
                     let error = error.unwrap();
-                    assert!(error.contains("「a.bin」が途中で切れています"), "{error}");
+                    assert!(error.contains("“a.bin” is cut off"), "{error}");
                     assert!(error.contains(expected), "{error}");
                 }
                 None => assert_eq!(error, None),
@@ -580,26 +576,29 @@ mod tests {
         write_sectors(&folder.path().join("a.bin"), 1, SECTOR_SIZE);
         let start = "FILE a.bin BINARY\nTRACK 01 AUDIO\n";
         for (sheet, expected) in [
-            ("".to_owned(), "中身が書かれていません"),
-            ("TRACK 01 AUDIO".to_owned(), "1行目"),
-            ("INDEX 01 00:00:00".to_owned(), "1行目"),
-            ("FILE a.wav WAVE".to_owned(), "「WAVE」"),
-            (start.to_owned(), "始まりの位置"),
-            (format!("{start}INDEX 01 00:60:00"), "3行目"),
+            ("".to_owned(), "is empty"),
+            ("TRACK 01 AUDIO".to_owned(), "line 1 "),
+            ("INDEX 01 00:00:00".to_owned(), "line 1 "),
+            ("FILE a.wav WAVE".to_owned(), "“WAVE”"),
+            (start.to_owned(), "no start position"),
+            (format!("{start}INDEX 01 00:60:00"), "line 3 "),
             (
                 format!("{start}INDEX 01 00:00:01\nINDEX 00 00:00:02"),
-                "4行目",
+                "line 4 ",
             ),
             (
                 format!("{start}INDEX 01 00:00:05\nTRACK 02 AUDIO\nINDEX 01 00:00:01"),
-                "順に並んでいません",
+                "out of order",
             ),
-            (format!("{start}INDEX 01 00:00:00\nTRACK 01 AUDIO"), "4行目"),
+            (
+                format!("{start}INDEX 01 00:00:00\nTRACK 01 AUDIO"),
+                "line 4 ",
+            ),
             (
                 "FILE b.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n\
                  FILE c.bin BINARY\nTRACK 02 AUDIO\nINDEX 01 00:00:00"
                     .to_owned(),
-                "「b.bin」",
+                "“b.bin”",
             ),
         ] {
             let error = open(&folder, &sheet).err().unwrap().to_string();

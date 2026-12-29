@@ -8,6 +8,7 @@ use cartbox_core_api::{
     CartridgeShape, Core, Disc, HEADER_SIZE, Media, SECTOR_SIZE, System, SystemInfo,
 };
 use cartbox_library::{DiscImage, Saves, backup_folder};
+use cartbox_text::text;
 
 use crate::sets::GameFiles;
 
@@ -44,13 +45,13 @@ fn start(
     files: &GameFiles,
     backup_folder: impl Fn(&str, &[u8]) -> PathBuf,
 ) -> Result<(Box<dyn Core>, PathBuf), String> {
-    let system = find(files.first()).ok_or("対応していない種類のファイルです")?;
+    let system = find(files.first()).ok_or(text!("game.unknown_file"))?;
     let (media, backups) = read(files, |identity| backup_folder(system.info().id, identity))?;
     let mut core = system.load(media, &[]).map_err(|error| error.to_string())?;
     if files.inserted() > 0 {
         // 1枚目が入って始まるので、替えてから電源を入れ直す。
         if !core.insert_disc(Some(files.inserted())) {
-            return Err("ディスクを入れ替えられません".to_owned());
+            return Err(text!("disc.not_swapped").to_owned());
         }
         core.reset();
     }
@@ -67,7 +68,7 @@ fn read(
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case(DISC_EXTENSION));
     if !is_disc {
-        let data = fs::read(path).map_err(|error| format!("ファイルを読めません: {error}"))?;
+        let data = fs::read(path).map_err(|error| text!("game.unreadable_file", error = error))?;
         let backups = backup_folder(&data);
         return Ok((Media::Cartridge(data), backups));
     }
@@ -86,9 +87,7 @@ fn read(
     for (index, path) in files.others().iter().enumerate() {
         let disc = open(path).map_err(|error| {
             let number = index + 2;
-            format!(
-                "{error}\n{number}枚目のディスクを、見た目を変える画面で外すと、残りで始められます"
-            )
+            text!("disc.set_broken", error = error, number = number)
         })?;
         discs.push(Box::new(disc));
     }
@@ -202,7 +201,7 @@ pub mod tests {
         let backups = root.join("backups");
         let error = open(&files, Some(root), &backups).err().unwrap();
         assert!(
-            error.starts_with("セーブ「a.memcard1.sav」を使えません"),
+            error.starts_with("Can't use the save “a.memcard1.sav”"),
             "{error}"
         );
         assert!(open(&files, None, &backups).is_ok());
@@ -245,11 +244,8 @@ pub mod tests {
         }
         fs::remove_file(&discs[1]).unwrap();
         let error = open(&sets[0], None, folder.path()).err().unwrap();
-        assert!(
-            error.starts_with("「G (Disc 2).cue」を読めません"),
-            "{error}"
-        );
-        let advice = "\n2枚目のディスクを、見た目を変える画面で外すと、残りで始められます";
+        assert!(error.starts_with("Can't read “G (Disc 2).cue”"), "{error}");
+        let advice = "\nRemove disc 2 in “Change look” to start with the rest";
         assert!(error.ends_with(advice), "{error}");
     }
 
@@ -259,8 +255,8 @@ pub mod tests {
             let files = GameFiles::single(path.into());
             open(&files, None, Path::new("backups")).err().unwrap()
         };
-        assert_eq!(error("a.txt"), "対応していない種類のファイルです");
-        assert!(error("/存在しない/a.gb").starts_with("ファイルを読めません"));
-        assert!(error("/存在しない/a.cue").starts_with("「a.cue」を読めません"));
+        assert_eq!(error("a.txt"), "This type of file isn't supported");
+        assert!(error("/存在しない/a.gb").starts_with("Can't read the file"));
+        assert!(error("/存在しない/a.cue").starts_with("Can't read “a.cue”"));
     }
 }

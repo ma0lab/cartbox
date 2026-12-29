@@ -1,15 +1,17 @@
 //! 設定の画面の中の、ログの一覧。
 
 use cartbox_core_api::{Button, Buttons};
+use cartbox_text::{get, text};
 use eframe::egui::{Align, Align2, Color32, FontId, Painter, Rect, Sense, Ui, pos2, vec2};
 
 use crate::colors::{FAINT, TEXT};
 use crate::journal::{Entry, Journal, Kind};
 use crate::widgets::{draw_elided, draw_text, text_width};
 
+/// タブの名前のキーと、出すもの。
 const TABS: [(&str, &[Kind]); 5] = [
     (
-        "すべて",
+        "log.all",
         &[
             Kind::Game,
             Kind::Action,
@@ -18,10 +20,10 @@ const TABS: [(&str, &[Kind]); 5] = [
             Kind::Error,
         ],
     ),
-    ("注意とエラー", &[Kind::Notice, Kind::Error]),
-    ("ゲーム", &[Kind::Game]),
-    ("操作", &[Kind::Action]),
-    ("セーブ", &[Kind::Save]),
+    ("log.problems", &[Kind::Notice, Kind::Error]),
+    ("log.games", &[Kind::Game]),
+    ("log.actions", &[Kind::Action]),
+    ("log.saves", &[Kind::Save]),
 ];
 const TAB_HEIGHT: f32 = 32.0;
 const TAB_PADDING: f32 = 12.0;
@@ -94,7 +96,7 @@ impl LogView {
         let total: f32 = entries.clone().map(height).sum();
         if total == 0.0 {
             let center = pos2(list.center().x, list.top() + 60.0);
-            draw_text(&painter, center, "まだ何もありません", 14.0, FAINT);
+            draw_text(&painter, center, text!("log.empty"), 14.0, FAINT);
             return;
         }
         let hovered = ui.interact(list, ui.id().with("log"), Sense::hover());
@@ -119,12 +121,12 @@ impl LogView {
 
     fn show_tabs(&mut self, ui: &Ui, area: Rect) {
         let painter = ui.painter();
-        let names = TABS.iter().map(|(name, _)| text_width(painter, name, 13.0));
-        let widths: Vec<f32> = names.collect();
+        let names = TABS.map(|(key, _)| get(key));
+        let widths = names.map(|name| text_width(painter, name, 13.0));
         let rest = area.width() - widths.iter().sum::<f32>();
         let padding = (rest / (2 * TABS.len()) as f32).clamp(3.0, TAB_PADDING);
         let mut left = area.left();
-        for (index, ((name, _), width)) in TABS.iter().zip(widths).enumerate() {
+        for (index, (name, width)) in names.into_iter().zip(widths).enumerate() {
             let size = vec2(width + 2.0 * padding, area.height());
             let place = Rect::from_min_size(pos2(left, area.top()), size);
             left = place.right();
@@ -182,7 +184,7 @@ fn draw_entry(painter: &Painter, place: Rect, entry: &Entry) {
     }
     let words = match entry.count {
         1 => entry.text.clone(),
-        count => format!("{}（{count}回）", entry.text),
+        count => text!("log.repeated", text = entry.text, count = count),
     };
     let at = line.left_center() + vec2(TEXT_LEFT, 0.0);
     let width = line.right() - PADDING - at.x;

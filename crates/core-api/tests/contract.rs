@@ -6,7 +6,7 @@ use cartbox_core_api::*;
 
 static INFO: SystemInfo = SystemInfo {
     id: "dummy",
-    name: "Dummy",
+    name: "dummy",
     extensions: &["dmy"],
     cartridge_size: (40.0, 40.0),
     cartridge_shape: CartridgeShape::Plain,
