@@ -10,6 +10,7 @@ rust-version.workspace = true
 cartbox-core-api.workspace = true
 cartbox-gb-sound.workspace = true
 cartbox-scheduler.workspace = true
+cartbox-text.workspace = true
 
 [dev-dependencies]
 cartbox-test-support.workspace = true

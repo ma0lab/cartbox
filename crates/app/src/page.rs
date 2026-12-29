@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use cartbox_core_api::{Button, Buttons, CartridgeShape, SystemInfo};
+use cartbox_text::text;
 use eframe::egui::{
     Align, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
     Vec2, pos2, vec2,
@@ -191,7 +192,7 @@ enum Figure {
 fn system<'de, D: serde::Deserializer<'de>>(from: D) -> Result<&'static SystemInfo, D::Error> {
     let id = String::deserialize(from)?;
     let system = systems::all().find(|system| system.id == id);
-    system.ok_or_else(|| serde::de::Error::custom("知らない機種"))
+    system.ok_or_else(|| serde::de::Error::custom(text!("page.unknown_system")))
 }
 
 impl Page {

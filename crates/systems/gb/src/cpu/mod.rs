@@ -7,6 +7,7 @@ mod alu;
 mod execute;
 
 use alu::{FLAG_C, FLAG_H, FLAG_N, FLAG_Z};
+use cartbox_text::text;
 
 /// CPU から見た外側。`read`・`write` は、読み書きしてから1サイクル進める。
 pub trait Bus {
@@ -77,10 +78,10 @@ impl Cpu {
     /// 不具合を調べるときのための、動いているか、何を待っているか。
     pub fn mode_name(&self) -> &'static str {
         match self.mode {
-            Mode::Running => "動作中",
-            Mode::Halted => "割り込み待ち",
-            Mode::Stopped => "ボタン待ち",
-            Mode::Locked => "無い命令で停止",
+            Mode::Running => text!("cpu.running"),
+            Mode::Halted => text!("cpu.halted"),
+            Mode::Stopped => text!("cpu.stopped"),
+            Mode::Locked => text!("cpu.locked"),
         }
     }
 

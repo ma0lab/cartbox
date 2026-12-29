@@ -3,6 +3,7 @@
 use std::time::SystemTime;
 
 use cartbox_core_api::Buttons;
+use cartbox_text::text;
 use eframe::egui::{self, Align, Align2, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
 use crate::colors::{FAINT, TEXT};
@@ -64,24 +65,38 @@ impl Details {
         let when = |time: Option<SystemTime>| time.map(playtime::moment_in_words);
         let time = match about.playtime {
             0 => None,
-            seconds => Some(playtime::in_words(seconds).unwrap_or("1分未満".to_owned())),
+            seconds => {
+                Some(playtime::in_words(seconds).unwrap_or(text!("playtime.short").to_owned()))
+            }
         };
         let lines = [
-            ("最後に遊んだ日", when(about.played_at), "まだ"),
-            ("遊んだ時間", time, "まだ"),
-            ("最後のセーブ", when(self.saved_at), "なし"),
+            (
+                text!("details.played_at"),
+                when(about.played_at),
+                text!("details.not_yet"),
+            ),
+            (
+                text!("details.playtime"),
+                time,
+                text!("details.no_playtime"),
+            ),
+            (
+                text!("details.saved_at"),
+                when(self.saved_at),
+                text!("details.no_save"),
+            ),
         ];
         let favorite = if about.is_favorite {
-            "お気に入りから外す"
+            text!("details.remove_favorite")
         } else {
-            "お気に入りに入れる"
+            text!("details.add_favorite")
         };
         let mut choices = vec![
             (Change::Favorite, favorite),
-            (Change::Customize, "見た目を変える"),
+            (Change::Customize, text!("details.customize")),
         ];
         if about.is_playable {
-            choices.insert(0, (Change::Play, "遊ぶ"));
+            choices.insert(0, (Change::Play, text!("details.play")));
         }
         let items: Vec<_> = choices.iter().map(|(_, name)| (*name, "")).collect();
         let head = TITLE_HEIGHT + lines.len() as f32 * LINE_HEIGHT + 3.0 * GAP;

@@ -22,6 +22,7 @@ use cartbox_core_api::{
     Audio, Button, CARTRIDGE_SAVE, CartridgeShape, Core, Firmware, Frame, Input, LoadError, Media,
     SaveError, SaveInfo, System, SystemInfo,
 };
+use cartbox_text::text;
 use cpu::Cpu;
 use media::Cartridge;
 use video::CYCLES_PER_FRAME;
@@ -30,7 +31,7 @@ const CYCLES_PER_SECOND: u64 = 1 << 24;
 
 static INFO: SystemInfo = SystemInfo {
     id: "gba",
-    name: "ゲームボーイアドバンス",
+    name: "system.gba",
     extensions: &["gba"],
     cartridge_size: (57.0, 34.5),
     cartridge_shape: CartridgeShape::Shouldered,
@@ -64,9 +65,9 @@ impl System for Gba {
             return Err(LoadError::WrongMedia);
         };
         if !(media::HEADER_SIZE..=media::MAX_SIZE).contains(&rom.len()) {
-            return Err(LoadError::Invalid(format!(
-                "ROMの大きさが違います（{}バイト）",
-                rom.len()
+            return Err(LoadError::Invalid(text!(
+                "rom.wrong_size",
+                size = rom.len()
             )));
         }
         Ok(Box::new(Machine::new(rom)))
@@ -124,9 +125,9 @@ impl Core for Machine {
     fn status(&self) -> Vec<String> {
         let regs = &self.cpu.regs;
         let mode = if self.bus.is_halted() {
-            "割り込み待ち"
+            text!("cpu.halted")
         } else {
-            "動作中"
+            text!("cpu.running")
         };
         vec![
             format!(
@@ -184,7 +185,7 @@ mod tests {
         let mut core = Gba.load(Media::Cartridge(blank_rom()), &[]).unwrap();
         core.run_frame(&Input::default());
         let status = core.status();
-        assert!(status[0].starts_with("CPU PC0800000") && status[0].ends_with("動作中"));
+        assert!(status[0].starts_with("CPU PC0800000") && status[0].ends_with("running"));
         assert!(status[1].starts_with("IME0 IE0000 "), "{status:?}");
     }
 

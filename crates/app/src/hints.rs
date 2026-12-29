@@ -1,6 +1,7 @@
 //! 画面に出す、キーとゲームパッドのボタンの案内。
 
 use cartbox_core_api::Button;
+use cartbox_text::text;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
 
 use crate::colors::{INK, TEXT};
@@ -51,9 +52,9 @@ impl Cap {
                 Button::R2 => "RT",
                 Button::L3 => "LS",
                 Button::R3 => "RS",
-                Button::Start => "メニュー",
-                Button::Select => "ビュー",
-                _ => "十字キー",
+                Button::Start => text!("pad.menu"),
+                Button::Select => text!("pad.view"),
+                _ => text!("pad.dpad"),
             },
         }
     }

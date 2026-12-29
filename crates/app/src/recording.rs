@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use cartbox_core_api::{Button, Buttons, Clock, Core, Input, MAX_PADS, Pad, PadKind, Stick, Tilt};
+use cartbox_text::text;
 use serde::{Deserialize, Serialize};
 
 use crate::sets::GameFiles;
@@ -115,7 +116,7 @@ impl Recorder {
         text.push(b'\n');
         self.written += text.len();
         if self.written > MAX_SIZE {
-            return Err(io::Error::other("大きくなりすぎました"));
+            return Err(io::Error::other(text!("replay.too_big")));
         }
         self.writer.write(text)
     }
@@ -207,15 +208,11 @@ fn from_numbers(numbers: &[i64]) -> Option<(u64, Input)> {
 /// セーブのファイルには、触らない。
 pub fn replay(arguments: &[String]) -> Result<(), String> {
     let [recording, folder, interval @ ..] = arguments else {
-        return Err("使い方: cartbox --replay <記録> <出力するフォルダ> [間隔（秒）]".to_owned());
+        return Err(text!("replay.usage").to_owned());
     };
     let interval = match interval {
         [] => None,
-        [seconds, ..] => Some(
-            seconds
-                .parse()
-                .map_err(|_| "間隔は、秒の数にしてください")?,
-        ),
+        [seconds, ..] => Some(seconds.parse().map_err(|_| text!("replay.bad_interval"))?),
     };
     let folder = Path::new(folder);
     fs::create_dir_all(folder).map_err(|error| error.to_string())?;
@@ -231,13 +228,17 @@ pub fn replay(arguments: &[String]) -> Result<(), String> {
         frames, recorded, ..
     } = result;
     println!(
-        "{recorded}フレームの記録を動かし、そのあと{}フレーム進めました",
-        frames - recorded
+        "{}",
+        text!(
+            "replay.finished",
+            recorded = recorded,
+            more = frames - recorded
+        )
     );
     match (result.difference, result.checks) {
-        (Some(frames), _) => println!("{frames}フレーム目で、記録と違う画面になりました"),
-        (None, 0) => println!("記録が短く、同じ画面になったかは確かめられません"),
-        (None, checks) => println!("記録と同じ画面になりました（{checks}回確かめました）"),
+        (Some(frames), _) => println!("{}", text!("replay.different", frames = frames)),
+        (None, 0) => println!("{}", text!("replay.unchecked")),
+        (None, checks) => println!("{}", text!("replay.same", checks = checks)),
     }
     for line in result.core.status() {
         println!("{line}");
@@ -273,22 +274,19 @@ impl Replay {
         let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
         let mut lines = text.lines();
         let header: Header = serde_json::from_str(lines.next().unwrap_or_default())
-            .map_err(|error| format!("操作の記録ではありません: {error}"))?;
+            .map_err(|error| text!("replay.not_recording", error = error))?;
         if header.version != VERSION {
-            return Err("ほかの版の、操作の記録です".to_owned());
+            return Err(text!("replay.other_version").to_owned());
         }
         let files = GameFiles::restored(header.game, header.others, header.inserted);
         let mut core = systems::load(&files)?;
         for (id, data) in &header.saves {
-            let data = from_hex(data).ok_or("セーブを読めません")?;
+            let data = from_hex(data).ok_or(text!("replay.bad_save"))?;
             core.load_save(id, &data)
                 .map_err(|error| error.to_string())?;
         }
         if header.app != env!("CARGO_PKG_VERSION") {
-            println!(
-                "cartbox {} の記録です。違う動きになることがあります",
-                header.app
-            );
+            println!("{}", text!("replay.made_by", version = header.app));
         }
         let texts: Vec<&str> = lines.collect();
         let lines = texts
@@ -297,7 +295,7 @@ impl Replay {
         let lines: Vec<Line> = lines.collect();
         // 異常終了したときは、最後の行だけが途中で切れている。
         if lines.len() + 1 < texts.len() {
-            println!("{}行目から後ろを読めません", lines.len() + 2);
+            println!("{}", text!("replay.cut_off", line = lines.len() + 2));
         }
         Ok(Self { core, lines })
     }
@@ -323,7 +321,7 @@ impl Replay {
         for line in &self.lines {
             let (until, next) = match line {
                 Line::Input(numbers) => {
-                    let (until, input) = from_numbers(numbers).ok_or("記録を読めません")?;
+                    let (until, input) = from_numbers(numbers).ok_or(text!("replay.unreadable"))?;
                     (until, Some(input))
                 }
                 Line::Screen(until, _) | Line::Disc(until, _) => (*until, None),

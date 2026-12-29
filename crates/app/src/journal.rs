@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use cartbox_text::text;
 use chrono::{DateTime, Local, TimeDelta};
 
 use crate::writer::Writer;
@@ -41,11 +42,11 @@ pub enum Kind {
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Game => "ゲーム",
-            Self::Action => "操作",
-            Self::Save => "セーブ",
-            Self::Notice => "注意",
-            Self::Error => "エラー",
+            Self::Game => text!("log.game"),
+            Self::Action => text!("log.action"),
+            Self::Save => text!("log.save"),
+            Self::Notice => text!("log.notice"),
+            Self::Error => text!("log.error"),
         }
     }
 }
@@ -96,10 +97,10 @@ impl Journal {
         })));
         match writer {
             Ok(writer) => journal.book().writer = Some(writer),
-            Err(error) => journal.write(Kind::Error, format!("ログを書けません: {error}")),
+            Err(error) => journal.write(Kind::Error, text!("log.not_written", error = error)),
         }
         let heading = format!(
-            "cartbox {}（{} {}） {}\n",
+            "cartbox {} ({} {}) {}\n",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -162,7 +163,7 @@ impl Journal {
         std::panic::set_hook(Box::new(move |info| {
             // 書いている途中で起きたときは、待つと、そのまま止まってしまう。
             if let Ok(mut book) = journal.0.try_lock() {
-                let text = format!("異常終了しました: {info}");
+                let text = text!("log.crashed", info = info);
                 book.add(Local::now(), Kind::Error, text, Vec::new());
                 if let Some(writer) = &book.writer {
                     writer.flush();
@@ -210,7 +211,7 @@ impl Book {
         let spare = if kind == Kind::Error { SPARE } else { 0 };
         if self.written + text.len() > MAX_SIZE + spare {
             if !std::mem::replace(&mut self.is_full, true) {
-                self.send("大きくなりすぎたので、ここからはエラーだけを残します\n".to_owned());
+                self.send(text!("log.full").to_owned());
             }
             return;
         }
@@ -302,8 +303,8 @@ mod tests {
         let text = fs::read_to_string(&files[0]).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert!(lines[0].starts_with("cartbox "));
-        assert!(lines[1].ends_with(" [ゲーム] 始めました"));
-        assert!(lines[2].ends_with(" [注意] 止まった"));
+        assert!(lines[1].ends_with(" [Game] 始めました"));
+        assert!(lines[2].ends_with(" [Warning] 止まった"));
         assert_eq!(lines[3].trim(), "CPU 0100");
     }
 
@@ -345,7 +346,7 @@ mod tests {
         journal.flush();
         let text = fs::read_to_string(&sorted_files(folder.path())[0]).unwrap();
         assert!(text.len() <= MAX_SIZE + 200);
-        assert!(text.ends_with("[エラー] 失敗しました\n"));
+        assert!(text.ends_with("[Error] 失敗しました\n"));
     }
 
     #[test]
@@ -401,7 +402,7 @@ mod tests {
         let folder = TestFolder::new();
         fs::write(folder.path().join("logs"), "フォルダではない").unwrap();
         let journal = Journal::open(&folder.path().join("logs"));
-        assert!(texts(&journal)[0].0.starts_with("ログを書けません"));
+        assert!(texts(&journal)[0].0.starts_with("Can't write the log"));
         assert_eq!(Journal::default().next_recording(), None);
     }
 }

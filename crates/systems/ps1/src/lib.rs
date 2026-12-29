@@ -23,6 +23,7 @@ use cartbox_core_api::{
     Audio, Button, CartridgeShape, Core, Disc, Firmware, Frame, Input, LoadError, Media,
     SECTOR_SIZE, SaveError, SaveInfo, System, SystemInfo, TrackKind,
 };
+use cartbox_text::text;
 use cpu::Cpu;
 use media::Drive;
 
@@ -42,7 +43,7 @@ const VOLUME_MARK: &[u8] = b"CD001";
 
 static INFO: SystemInfo = SystemInfo {
     id: "ps1",
-    name: "プレイステーション",
+    name: "system.ps1",
     extensions: &["cue"],
     // カセットと並べたときに、大きくなりすぎないようにする。
     cartridge_size: (57.0, 57.0),
@@ -82,7 +83,7 @@ impl System for Ps1 {
         };
         let first = discs
             .first_mut()
-            .ok_or_else(|| LoadError::Invalid("ディスクがありません".to_owned()))?;
+            .ok_or_else(|| LoadError::Invalid(text!("disc.none").to_owned()))?;
         check_disc(first.as_mut())?;
         Ok(Box::new(Machine::new(discs)))
     }
@@ -95,7 +96,7 @@ fn check_disc(disc: &mut dyn Disc) -> Result<(), LoadError> {
         .first()
         .is_some_and(|track| track.kind == TrackKind::Data);
     if !is_data {
-        let reason = "音楽だけのディスクです";
+        let reason = text!("disc.music_only");
         return Err(LoadError::Unsupported(reason.to_owned()));
     }
     let mut sector = [0; SECTOR_SIZE];
@@ -105,7 +106,7 @@ fn check_disc(disc: &mut dyn Disc) -> Result<(), LoadError> {
         .windows(VOLUME_MARK.len())
         .any(|part| part == VOLUME_MARK);
     if !has_files {
-        let reason = "ゲームのファイルが見つかりません";
+        let reason = text!("disc.no_game");
         return Err(LoadError::Invalid(reason.to_owned()));
     }
     Ok(())

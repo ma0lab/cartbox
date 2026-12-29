@@ -1,0 +1,11 @@
+[package]
+name = "cartbox-text"
+description = "画面とログに出す文と、言語の切り替え"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

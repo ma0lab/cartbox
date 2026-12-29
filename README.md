@@ -12,13 +12,19 @@ Made by one game lover, for game lovers.
 - In-game saves are written to disk automatically
 - A backup is kept every time your save changes
 
-The app is currently in Japanese only.
+The app speaks English and Japanese. It starts in your system's language, and you can change it in Settings.
 
 ## Supported systems
 
 - Game Boy (including Game Boy Color)
 - Game Boy Advance
 - PlayStation
+
+## No save states, on purpose
+
+You can only save where the game lets you save.
+I want you to enjoy these games the way they were made, nerves and all.
+Being able to rewind any mistake feels a bit like cheating to me.
 
 ## House rules
 

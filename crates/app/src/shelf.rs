@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cartbox_core_api::{Button, Buttons, CartridgeShape, Frame, SystemInfo};
 use cartbox_library::{find_games, name_order, saved_at};
+use cartbox_text::{get, text};
 use eframe::egui::emath::{GuiRounding, TSTransform, ease_in_ease_out};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{
@@ -233,7 +234,7 @@ impl Shelf {
         self.cartridges.clear();
         self.selected = 0;
         let games = find_games(folder, |path| systems::info(path).is_some())
-            .map_err(|error| format!("カセットの置き場を読めません: {error}"))?;
+            .map_err(|error| text!("shelf.unreadable", error = error))?;
         self.failed_at = None;
         for system in systems::all() {
             let games = games
@@ -329,9 +330,9 @@ impl Shelf {
             console.draw(ui, None);
             console.show_power(ui, false, false);
             let name = if self.tool.can_go_back() {
-                "戻る"
+                text!("tool.back")
             } else {
-                "棚に戻る"
+                text!("menu.shelf")
             };
             is_back |= console.show_button(ui, 0, Icon::Back, name, false);
         });
@@ -442,7 +443,7 @@ impl Shelf {
                 saved.inserted = saved.inserted.take().filter(|disc| others.contains(disc));
                 saved.others = Some(others);
             })
-            .map_err(|error| format!("ディスクの組を保存できません: {error}"))?;
+            .map_err(|error| text!("shelf.discs_not_saved", error = error))?;
         // 残りのディスクのまとまり方も変わるので、読み直したときと同じようにまとめ直す。
         let (before, rest): (Vec<_>, _) = std::mem::take(&mut self.cartridges)
             .into_iter()
@@ -595,7 +596,7 @@ impl Shelf {
             .update(cartridge.system.id, cartridge.path(), |look| {
                 look.clone_from(&cartridge.look);
             })
-            .map_err(|error| format!("カセットの見た目を保存できません: {error}"))
+            .map_err(|error| text!("shelf.look_not_saved", error = error))
     }
 
     /// 見た目を変える画面と、ツールの画面を閉じる。書いている途中の名前も覚える。
@@ -614,7 +615,7 @@ impl Shelf {
 
     /// `game` のラベルにする範囲を、いまの画面から選び始める。
     pub fn trim(&self, game: &Path, frame: Frame<'_>) -> Result<Trim, String> {
-        let system = systems::info(game).ok_or("対応していない種類のファイルです")?;
+        let system = systems::info(game).ok_or(text!("game.unknown_file"))?;
         let label = shell::label(system.cartridge_shape, system.cartridge_size.into());
         let cartridge = self.cartridge(self.files(game), system);
         Trim::new(frame, label.aspect_ratio(), cartridge)
@@ -622,9 +623,9 @@ impl Shelf {
 
     /// 選んだ範囲を、`game` のラベルに貼る。
     pub fn set_screen(&self, game: &Path, trim: &Trim) -> Result<(), String> {
-        let system = systems::info(game).ok_or("対応していない種類のファイルです")?;
+        let system = systems::info(game).ok_or(text!("game.unknown_file"))?;
         let cover = self.cover(system.id, game);
-        let cover = cover.ok_or("ラベルの画像の置き場が見つかりません")?;
+        let cover = cover.ok_or(text!("shelf.no_label_folder"))?;
         covers::store_screen(trim.frame(), trim.range(), &cover)
     }
 
@@ -641,7 +642,7 @@ impl Shelf {
         };
         let cartridge = &self.cartridges[index];
         let cover = self.cover(cartridge.system.id, cartridge.path());
-        let cover = cover.ok_or("ラベルの画像の置き場が見つかりません")?;
+        let cover = cover.ok_or(text!("shelf.no_label_folder"))?;
         change(&cover)?;
         let cartridge = &mut self.cartridges[index];
         cartridge.has_cover = cover.exists();
@@ -664,7 +665,7 @@ impl Shelf {
             .update(cartridge.system.id, cartridge.path(), |saved| {
                 *saved = is_favorite;
             })
-            .map_err(|error| format!("お気に入りを保存できません: {error}"))?;
+            .map_err(|error| text!("shelf.favorite_not_saved", error = error))?;
         self.cartridges[index].is_favorite = is_favorite;
         Ok(())
     }
@@ -845,7 +846,13 @@ impl Shelf {
             if console.show_power(ui, self.slot.is_ready(), self.slot.is_on()) {
                 self.slot.press_power();
             }
-            if console.show_button(ui, 0, Icon::Settings, "設定", self.slot.is_on()) {
+            if console.show_button(
+                ui,
+                0,
+                Icon::Settings,
+                text!("common.settings"),
+                self.slot.is_on(),
+            ) {
                 // 足し終わったことと失敗は、1回しか届かない。
                 request = request.take().or(Some(Request::Settings));
             }
@@ -899,13 +906,13 @@ impl Shelf {
     fn show_guide(&self, ui: &mut Ui) -> bool {
         let text = match (self.folder.is_some(), picker::IS_AVAILABLE) {
             _ if self.failed_at.is_some() => {
-                "カセットの置き場を読めません。\nディスクをつなぐと、ここに並びます"
+                text!("shelf.disconnected")
             }
-            (false, true) => "ゲームを入れているフォルダを選ぶと、\nここにカセットが並びます",
+            (false, true) => text!("shelf.choose"),
             (false, false) => {
-                "ゲームを入れているフォルダを、ここへドラッグすると、\nカセットが並びます"
+                text!("shelf.drag")
             }
-            (true, _) => "このフォルダには、ゲームがありませんでした",
+            (true, _) => text!("shelf.empty"),
         };
         let mut is_clicked = false;
         ui.vertical_centered(|ui| {
@@ -913,7 +920,8 @@ impl Shelf {
             ui.label(egui::RichText::new(text).size(18.0).color(TEXT));
             if picker::IS_AVAILABLE {
                 ui.add_space(18.0);
-                let button = button_of("カセットの置き場を選ぶ", 16.0).min_size(vec2(230.0, 44.0));
+                let button =
+                    button_of(text!("shelf.choose_button"), 16.0).min_size(vec2(230.0, 44.0));
                 is_clicked = ui.add(button).clicked();
             }
         });
@@ -1305,7 +1313,13 @@ impl Shelf {
         Icon::Play.draw(&painter, middle + vec2(24.0, 0.0), 7.0, INK);
         let font = FontId::proportional(14.0);
         let text = middle + vec2(38.0, 0.0);
-        painter.text(text, Align2::LEFT_CENTER, "つづきから", font, INK);
+        painter.text(
+            text,
+            Align2::LEFT_CENTER,
+            text!("shelf.continue"),
+            font,
+            INK,
+        );
 
         if let Some(time) = layout_time(&painter, cartridge.playtime) {
             let left = button.right_center() + vec2(19.0, 0.0);
@@ -1491,12 +1505,12 @@ impl Cartridge {
 
     /// 機種の名前と、ディスクの数。
     fn kind(&self) -> String {
-        let mut kind = self.system.name.to_owned();
+        let mut kind = get(self.system.name).to_owned();
         if !self.system.is_playable {
-            kind.push_str("（準備中）");
+            kind.push_str(text!("shelf.not_ready"));
         }
         if self.files.count() > 1 {
-            kind.push_str(&format!("・{}枚組", self.files.count()));
+            kind.push_str(&text!("shelf.disc_count", count = self.files.count()));
         }
         kind
     }
@@ -2208,7 +2222,11 @@ mod tests {
         assert_eq!(shelf.cartridges[shelf.selected].name(), "22");
 
         // 詳しいことは、選んだものの所に出る。
-        let popup_left = |output: &FullOutput| text_place(output, "最後に遊んだ日").unwrap().left();
+        let popup_left = |output: &FullOutput| {
+            text_place(output, text!("details.played_at"))
+                .unwrap()
+                .left()
+        };
         frame(&mut shelf, &context, &[Button::West], &[]);
         let output = settle(&mut shelf, &context, crate::SIZE);
         let distance = popup_left(&output) - before.x;
@@ -2251,7 +2269,10 @@ mod tests {
             // 遊んで戻ったときは、動いている途中でも、一番上に戻す。
             for frames in [90, 1] {
                 let output = settle(&mut shelf, &context, crate::SIZE);
-                assert!(is_seen(&output, "つづきから"), "{arrangement:?} {frames}");
+                assert!(
+                    is_seen(&output, text!("shelf.continue")),
+                    "{arrangement:?} {frames}"
+                );
                 assert_eq!(shelf.cartridges[shelf.selected].name(), "49");
 
                 frame(&mut shelf, &context, &[Button::Up], &[]);
@@ -2262,12 +2283,12 @@ mod tests {
                     let output = settle(&mut shelf, &context, crate::SIZE);
                     let name = shelf.cartridges[shelf.selected].name();
                     assert!(name != "49" && is_seen(&output, name), "{name}");
-                    assert!(!is_seen(&output, "つづきから"));
+                    assert!(!is_seen(&output, text!("shelf.continue")));
                 }
                 shelf.refresh(&folder.path().join("49.gba"));
             }
             let output = settle(&mut shelf, &context, crate::SIZE);
-            assert!(is_seen(&output, "つづきから"), "{arrangement:?}");
+            assert!(is_seen(&output, text!("shelf.continue")), "{arrangement:?}");
         }
     }
 
@@ -2315,7 +2336,7 @@ mod tests {
         let pointer = Event::PointerMoved(now);
         for (delta, moved) in [
             (vec2(-6.0, -3.0), vec2(-60.0, 0.0)),
-            (vec2(1.0, -4.0), vec2(0.0, -40.0)),
+            (vec2(1.0, -2.0), vec2(0.0, -20.0)),
         ] {
             for _ in 0..10 {
                 let wheel = Event::MouseWheel {
@@ -2350,7 +2371,7 @@ mod tests {
             shelf.slides = Slides::default();
             let output = settle(&mut shelf, &context, size);
             assert_eq!(shelf.cartridges[shelf.selected].name(), "a");
-            let button = text_place(&output, "つづきから").unwrap();
+            let button = text_place(&output, text!("shelf.continue")).unwrap();
             for event in click_events(button.center(), PointerButton::Primary) {
                 let raw = RawInput {
                     events: vec![event],
@@ -2360,7 +2381,7 @@ mod tests {
             }
             assert_eq!((shelf.selected, shelf.inserting()), (0, Some(0)));
             let output = settle(&mut shelf, &context, size);
-            assert_eq!(text_place(&output, "つづきから"), Some(button));
+            assert_eq!(text_place(&output, text!("shelf.continue")), Some(button));
             let place = selected_place(&shelf, size[0]);
             assert!(place.left() > 0.0 && place.right() < size[0], "{place}");
         }
@@ -2816,7 +2837,7 @@ mod tests {
             drop(tool);
             let request = frame(&mut shelf, &context, &[], &[]);
             assert!(
-                matches!(request, Some(Request::Report(text)) if text.contains("途中で止まりました"))
+                matches!(request, Some(Request::Report(text)) if text.contains("stopped unexpectedly"))
             );
             assert_eq!(frame(&mut shelf, &context, &[], &[]), None);
             assert!(!shelf.is_tool_open);
@@ -3214,9 +3235,9 @@ mod tests {
         let _ = context.run(RawInput::default(), |context| {
             let painter = context.layer_painter(egui::LayerId::background());
             let time = layout_time(&painter, (1234 * 60 + 56) * 60).unwrap();
-            assert_eq!(time.text(), "1234時間56分");
+            assert_eq!(time.text(), "1234 hr 56 min");
             let font = FontId::proportional(14.0);
-            let date = painter.layout_no_wrap("2025年12月28日".to_owned(), font, FAINT);
+            let date = painter.layout_no_wrap("Dec 28, 2025".to_owned(), font, FAINT);
             let room = TIME_RIGHT - DATE_RIGHT - date.size().x;
             assert!(CLOCK_WIDTH + time.size().x < room);
         });

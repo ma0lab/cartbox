@@ -14,6 +14,7 @@ use std::process::{self, Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
+use cartbox_text::text;
 use serde::{Deserialize, Serialize};
 
 use crate::journal::{Journal, Kind};
@@ -119,7 +120,7 @@ impl Link {
         let mut child = command
             .spawn()
             .inspect_err(|error| {
-                let text = format!("ツール「{}」を起動できません: {error}", program.display());
+                let text = text!("tool.not_started", name = program.display(), error = error);
                 journal.write(Kind::Error, text);
             })
             .ok()?;
@@ -137,7 +138,7 @@ impl Link {
                     .is_ok_and(|size| size > 0)
                 {
                     let text = String::from_utf8_lossy(&line);
-                    journal.write(Kind::Notice, format!("ツール: {}", text.trim_end()));
+                    journal.write(Kind::Notice, text!("tool.says", text = text.trim_end()));
                     line.clear();
                 }
             });
@@ -153,7 +154,7 @@ impl Link {
                         }
                     }
                     Err(error) => {
-                        let text = format!("ツールの知らせを読めません: {error}");
+                        let text = text!("tool.unreadable", error = error);
                         journal.write(Kind::Error, text);
                     }
                 }
@@ -302,7 +303,7 @@ impl Tool {
         }
         self.open();
         let name = name.unwrap_or_default();
-        Some(Event::Report(format!("「{name}」が途中で止まりました")))
+        Some(Event::Report(text!("tool.stopped", name = name)))
     }
 
     /// 棚にあるものを知らせる。
@@ -537,7 +538,7 @@ pub mod tests {
             fake.say(if is_busy { BUSY } else { NEWS });
             assert_eq!(tool.update(), None);
             drop(fake);
-            let report = || Event::Report("「道具」が途中で止まりました".to_owned());
+            let report = || Event::Report("“道具” stopped unexpectedly".to_owned());
             assert_eq!(tool.update(), is_busy.then(report));
             assert!(tool.name().is_none() && tool.page().is_none() && !tool.has_news());
             assert_eq!(tool.update(), None);
@@ -605,8 +606,8 @@ pub mod tests {
                 let entries = journal.entries(|kind| kind == Kind::Notice);
                 (entries.len() == 3).then_some(entries)
             });
-            assert_eq!(entries[0].text, "ツール: one");
-            assert_eq!(entries[2].text, "ツール: two");
+            assert_eq!(entries[0].text, "Tool: one");
+            assert_eq!(entries[2].text, "Tool: two");
         }
 
         #[test]

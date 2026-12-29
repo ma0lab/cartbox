@@ -1,5 +1,7 @@
 use std::fmt;
 
+use cartbox_text::text;
+
 /// ゲームを読み込めなかった理由。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadError {
@@ -14,9 +16,9 @@ pub enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::WrongMedia => write!(f, "この機種では使えない種類のゲームです"),
-            Self::Invalid(reason) => write!(f, "ゲームのデータを読めません: {reason}"),
-            Self::Unsupported(reason) => write!(f, "まだ対応していないゲームです: {reason}"),
+            Self::WrongMedia => f.write_str(text!("game.wrong_media")),
+            Self::Invalid(reason) => f.write_str(&text!("game.unreadable", reason = reason)),
+            Self::Unsupported(reason) => f.write_str(&text!("game.unsupported", reason = reason)),
         }
     }
 }
@@ -36,9 +38,9 @@ pub enum StateError {
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsupported => write!(f, "この機種は、どこでもセーブに対応していません"),
-            Self::VersionMismatch => write!(f, "別の版で作られた、どこでもセーブです"),
-            Self::Invalid => write!(f, "どこでもセーブのデータが壊れています"),
+            Self::Unsupported => f.write_str(text!("state.unsupported")),
+            Self::VersionMismatch => f.write_str(text!("state.other_version")),
+            Self::Invalid => f.write_str(text!("state.broken")),
         }
     }
 }

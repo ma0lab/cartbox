@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
+use cartbox_text::text;
 /// 書き終わるのを待つ時間の上限。ディスクが応答しなくても、固まらないようにする。
 const FLUSH_LIMIT: Duration = Duration::from_secs(1);
 
@@ -45,7 +46,7 @@ impl Writer {
 
     fn send(&self, order: Order) -> io::Result<()> {
         let sent = self.orders.send(order);
-        sent.map_err(|_| io::Error::other("ファイルに書けません"))
+        sent.map_err(|_| io::Error::other(text!("log.writer_stopped")))
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use cartbox_text::text;
 use eframe::egui::emath::ease_in_ease_out;
 use eframe::egui::{Color32, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
@@ -157,7 +158,7 @@ impl DiscTag {
                 let (text, shift) = if chip.width() < WIDE_CHIP {
                     (format!("{}", index + 1), 13.0)
                 } else {
-                    (format!("ディスク{}", index + 1), 16.0)
+                    (text!("disc.name", number = index + 1), 16.0)
                 };
                 draw_text(painter, chip.center() + vec2(shift, 0.0), &text, 13.0, ink);
             }

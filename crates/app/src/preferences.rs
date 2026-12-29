@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use cartbox_core_api::{Button, Buttons};
+use cartbox_text::{Language, text};
 use eframe::egui::emath::TSTransform;
 use eframe::egui::{
     self, Align, Align2, Color32, Context, FontId, Key, Painter, Pos2, Rect, Sense, Stroke,
@@ -26,8 +27,9 @@ use crate::widgets::{draw_elided, draw_text, draw_white_button, text_width};
 /// 左の、項目を並べる所の幅。狭いウィンドウでは、狭いほうにする。
 const SIDE_WIDTH: [f32; 2] = [184.0, 206.0];
 const SIDE_MARGIN: f32 = 14.0;
-const SECTION_HEIGHT: f32 = 42.0;
+/// 項目の間隔と、そのうちの、項目の間のすき間。低いウィンドウでは、間隔を詰めて全部を入れる。
 const SECTION_STEP: f32 = 46.0;
+const SECTION_SPACE: f32 = 4.0;
 /// 「このゲーム」と、ほかの項目の間。
 const SECTION_GAP: f32 = 20.0;
 /// 上の、題に使う高さ。
@@ -62,6 +64,7 @@ const TOGGLE: Vec2 = vec2(44.0, 25.0);
 pub enum Section {
     /// 遊んでいる途中だけ選べる。
     Game,
+    General,
     Screen,
     Sound,
     Controller,
@@ -69,8 +72,9 @@ pub enum Section {
     Log,
 }
 
-const SECTIONS: [Section; 6] = [
+const SECTIONS: [Section; 7] = [
     Section::Game,
+    Section::General,
     Section::Screen,
     Section::Sound,
     Section::Controller,
@@ -81,18 +85,20 @@ const SECTIONS: [Section; 6] = [
 impl Section {
     fn name(self) -> &'static str {
         match self {
-            Self::Game => "このゲーム",
-            Self::Screen => "画面",
-            Self::Sound => "音",
-            Self::Controller => "コントローラー",
-            Self::Folder => "ゲームの置き場",
-            Self::Log => "ログ",
+            Self::Game => text!("settings.game"),
+            Self::General => text!("settings.general"),
+            Self::Screen => text!("settings.screen"),
+            Self::Sound => text!("settings.sound"),
+            Self::Controller => text!("settings.controller"),
+            Self::Folder => text!("settings.folder"),
+            Self::Log => text!("settings.log"),
         }
     }
 
     fn icon(self) -> Icon {
         match self {
             Self::Game => Icon::Cartridge,
+            Self::General => Icon::Globe,
             Self::Screen => Icon::Screen,
             Self::Sound => Icon::Sound,
             Self::Controller => Icon::Gamepad,
@@ -108,6 +114,7 @@ pub struct Options<'a> {
     pub is_playing: bool,
     /// 組のディスクの枚数と、入っているディスクの番号。組でなければ `None`。
     pub discs: Option<(usize, usize)>,
+    pub language: &'a mut Language,
     /// 本体の色。[`COLORS`] の番号。
     pub casing: &'a mut usize,
     /// 画面だけを出す。
@@ -147,6 +154,7 @@ pub enum Change {
 enum Row {
     Trim,
     Disc,
+    Language,
     Size,
     Casing,
     Fullscreen,
@@ -173,16 +181,17 @@ enum Kind {
 impl Row {
     fn name(self) -> &'static str {
         match self {
-            Self::Trim => "いまの画面をラベルにする",
-            Self::Disc => "ディスク",
-            Self::Size => "広さ",
-            Self::Casing => "本体の色",
-            Self::Fullscreen => "フル画面",
-            Self::Volume => "音量",
-            Self::Mute => "ミュート",
-            Self::Assign => "ボタンの割り当て",
-            Self::Controller => "画面のコントローラー",
-            Self::Folder => "いまの置き場",
+            Self::Trim => text!("settings.trim"),
+            Self::Disc => text!("settings.disc"),
+            Self::Language => text!("settings.language"),
+            Self::Size => text!("settings.size"),
+            Self::Casing => text!("settings.casing"),
+            Self::Fullscreen => text!("settings.fullscreen"),
+            Self::Volume => text!("settings.volume"),
+            Self::Mute => text!("settings.mute"),
+            Self::Assign => text!("settings.assign"),
+            Self::Controller => text!("settings.on_screen"),
+            Self::Folder => text!("settings.current_folder"),
         }
     }
 
@@ -201,25 +210,32 @@ impl Row {
     fn kind(self, options: &Options<'_>) -> Kind {
         let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
         match self {
-            Self::Trim => Kind::Action("選ぶ"),
+            Self::Trim => Kind::Action(text!("common.choose")),
             Self::Disc => {
                 let (count, inserted) = options.discs.unwrap_or_default();
-                let names = (1..=count).map(|disc| format!("{disc}枚目"));
+                let names = (1..=count).map(|disc| text!("disc.number", number = disc));
                 Kind::Choices(names.collect(), inserted)
             }
+            Self::Language => {
+                let chosen = Language::ALL.iter().position(|one| one == options.language);
+                Kind::Choices(
+                    names(&Language::ALL.map(Language::name)),
+                    chosen.unwrap_or(0),
+                )
+            }
             Self::Size => Kind::Choices(
-                names(&["本体つき", "画面だけ"]),
+                names(&[text!("settings.with_casing"), text!("settings.screen_only")]),
                 usize::from(*options.is_bare),
             ),
             Self::Casing => Kind::Colors(*options.casing),
             Self::Fullscreen => Kind::Toggle(options.is_fullscreen),
             Self::Volume => Kind::Level(options.volume.shown_level()),
             Self::Mute => Kind::Toggle(options.volume.is_muted()),
-            Self::Assign => Kind::Action("変える"),
+            Self::Assign => Kind::Action(text!("common.change")),
             Self::Controller => Kind::Toggle(*options.is_controller_shown),
             // 遊んでいる途中に変えると、棚の並びまで変わってしまう。
             Self::Folder if options.can_choose_folder && !options.is_playing => {
-                Kind::Action("変える")
+                Kind::Action(text!("common.change"))
             }
             Self::Folder => Kind::Text,
         }
@@ -230,6 +246,7 @@ impl Row {
         match self {
             Self::Trim => return Some(Change::Trim),
             Self::Disc => return Some(Change::InsertDisc(index)),
+            Self::Language => *options.language = Language::ALL[index],
             Self::Size => *options.is_bare = index == 1,
             Self::Casing => *options.casing = index,
             Self::Fullscreen => return Some(Change::ToggleFullscreen),
@@ -284,6 +301,7 @@ impl Row {
 fn rows(section: Section, options: &Options<'_>) -> Vec<Row> {
     let rows: &[Row] = match section {
         Section::Game => &[Row::Trim, Row::Disc],
+        Section::General => &[Row::Language],
         Section::Screen => &[Row::Size, Row::Casing, Row::Fullscreen],
         Section::Sound => &[Row::Volume, Row::Mute],
         Section::Controller => &[Row::Assign, Row::Controller],
@@ -445,7 +463,7 @@ impl Preferences {
             .show(ui, list.with_max_y(list.bottom() - 10.0), journal);
         let painter = ui.painter();
         journal.folder()?;
-        let name = "フォルダを開く";
+        let name = text!("settings.open_folder");
         let width = text_width(painter, name, 13.0) + 2.0 * CHIP_PADDING;
         let center = pos2(
             heading.right() - width / 2.0,
@@ -461,7 +479,7 @@ impl Preferences {
     fn draw_sections(&mut self, ui: &Ui, side: Rect, options: &Options<'_>) {
         let painter = ui.painter();
         let corner = side.left_top() + vec2(SIDE_MARGIN + 12.0, 0.0);
-        draw_heading(painter, corner, "設定", 22.0);
+        draw_heading(painter, corner, text!("common.settings"), 22.0);
         for (section, place) in section_places(side, Self::sections(options)) {
             let is_on = section == self.section;
             let response = ui.interact(place, ui.id().with(section.name()), Sense::CLICK);
@@ -516,10 +534,12 @@ fn section_places(
     sections: impl Iterator<Item = Section>,
 ) -> impl Iterator<Item = (Section, Rect)> {
     let mut top = side.top() + HEADING_HEIGHT;
+    let room = side.bottom() - top - SECTION_GAP;
+    let step = SECTION_STEP.min(room / SECTIONS.len() as f32);
     sections.map(move |section| {
         let corner = pos2(side.left() + SIDE_MARGIN, top);
-        let size = vec2(side.width() - 2.0 * SIDE_MARGIN, SECTION_HEIGHT);
-        top += SECTION_STEP;
+        let size = vec2(side.width() - 2.0 * SIDE_MARGIN, step - SECTION_SPACE);
+        top += step;
         if section == Section::Game {
             top += SECTION_GAP;
         }
@@ -537,19 +557,22 @@ fn draw_heading(painter: &Painter, corner: Pos2, text: &str, size: f32) {
 fn show_hints(ui: &Ui, area: Rect, gamepad: Option<&Mapping>, is_action: bool) -> bool {
     let painter = ui.painter();
     let cap = |button, key| Cap::of(button, key, gamepad);
-    let mut hints = vec![(vec![cap(Button::L1, "A"), cap(Button::R1, "S")], "項目")];
+    let mut hints = vec![(
+        vec![cap(Button::L1, "A"), cap(Button::R1, "S")],
+        text!("hint.sections"),
+    )];
     match gamepad {
         // 十字キーの絵は1つで、上下と左右の両方を表す。
-        Some(_) => hints.push((vec![Cap::Pad(Button::Up)], "選ぶ・変える")),
+        Some(_) => hints.push((vec![Cap::Pad(Button::Up)], text!("hint.choose_change"))),
         None => {
-            hints.push((["↑", "↓"].map(Cap::Key).to_vec(), "選ぶ"));
+            hints.push((["↑", "↓"].map(Cap::Key).to_vec(), text!("hint.choose")));
             if !is_action {
-                hints.push((["←", "→"].map(Cap::Key).to_vec(), "変える"));
+                hints.push((["←", "→"].map(Cap::Key).to_vec(), text!("common.change")));
             }
         }
     }
     if is_action {
-        hints.push((vec![cap(Button::East, "X")], "決める"));
+        hints.push((vec![cap(Button::East, "X")], text!("hint.decide")));
     }
     let mut left = area.left_center() + vec2(26.0, 0.0);
     for (caps, text) in hints {
@@ -560,7 +583,7 @@ fn show_hints(ui: &Ui, area: Rect, gamepad: Option<&Mapping>, is_action: bool) -
     let caps = [cap(Button::South, "Z")];
     let hint = Hint {
         caps: &caps,
-        text: "もどる",
+        text: text!("common.back"),
     };
     let place = back_place(area, hint.width(painter));
     let response = ui.interact(place, ui.id().with("back"), Sense::CLICK);
@@ -804,7 +827,7 @@ fn draw_action(painter: &Painter, room: Rect, name: &str, is_hovered: bool) {
 }
 
 fn draw_folder(painter: &Painter, room: Rect, folder: Option<&Path>) {
-    let text = folder.map_or("まだ選んでいません".into(), Path::to_string_lossy);
+    let text = folder.map_or(text!("settings.no_folder").into(), Path::to_string_lossy);
     let right = room.right_center();
     let width = room.width().max(0.0);
     draw_elided(painter, right, &text, 13.0, FAINT, width, Align::RIGHT);
@@ -823,6 +846,7 @@ mod tests {
         window: Vec2,
         is_playing: bool,
         discs: Option<(usize, usize)>,
+        language: Language,
         casing: usize,
         is_bare: bool,
         volume: Volume,
@@ -840,6 +864,7 @@ mod tests {
                 window: crate::SIZE.into(),
                 is_playing: true,
                 discs: None,
+                language: Language::English,
                 casing: 0,
                 is_bare: false,
                 volume: Volume::default(),
@@ -862,6 +887,7 @@ mod tests {
                 let options = Options {
                     is_playing: self.is_playing,
                     discs: self.discs,
+                    language: &mut self.language,
                     casing: &mut self.casing,
                     is_bare: &mut self.is_bare,
                     is_fullscreen: false,
@@ -923,6 +949,7 @@ mod tests {
                     Section::Folder,
                     Section::Log,
                     Section::Game,
+                    Section::General,
                     Section::Screen,
                 ],
             ),
@@ -933,6 +960,7 @@ mod tests {
                     Section::Controller,
                     Section::Folder,
                     Section::Log,
+                    Section::General,
                     Section::Screen,
                 ],
             ),
@@ -983,6 +1011,16 @@ mod tests {
         assert_eq!(change, Some(Change::ToggleFullscreen));
         // ウィンドウのまま、もう一度左を押しても、何もしない。
         assert_eq!(screen.press(&[Button::Left]), None);
+    }
+
+    #[test]
+    fn the_language_can_be_changed() {
+        let mut screen = Screen::new();
+        screen.open(Section::General);
+        screen.press(&[Button::Right]);
+        assert_eq!(screen.language, Language::Japanese);
+        screen.press(&[Button::Left]);
+        assert_eq!(screen.language, Language::English);
     }
 
     #[test]

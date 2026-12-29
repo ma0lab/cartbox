@@ -3,24 +3,25 @@
 use std::collections::BTreeMap;
 
 use cartbox_core_api::{Button, Buttons};
+use cartbox_text::{get, text};
 use serde::{Deserialize, Serialize};
 
 /// 割り当てを変えられるボタン。設定のファイルに書く名前と、画面に出す Xbox での名前。
 ///
 /// 十字キーは変えられない。変えると、割り当ての画面で選べなくなる。
 const BUTTONS: [(Button, &str, &str); 12] = [
-    (Button::South, "south", "Xbox の A"),
-    (Button::East, "east", "Xbox の B"),
-    (Button::West, "west", "Xbox の X"),
-    (Button::North, "north", "Xbox の Y"),
+    (Button::South, "south", "mapping.a"),
+    (Button::East, "east", "mapping.b"),
+    (Button::West, "west", "mapping.x"),
+    (Button::North, "north", "mapping.y"),
     (Button::L1, "l1", "LB"),
     (Button::R1, "r1", "RB"),
     (Button::L2, "l2", "LT"),
     (Button::R2, "r2", "RT"),
-    (Button::L3, "l3", "左スティックを押す"),
-    (Button::R3, "r3", "右スティックを押す"),
-    (Button::Start, "start", "メニュー（右の小さいボタン）"),
-    (Button::Select, "select", "ビュー（左の小さいボタン）"),
+    (Button::L3, "l3", "mapping.left_stick"),
+    (Button::R3, "r3", "mapping.right_stick"),
+    (Button::Start, "start", "mapping.menu"),
+    (Button::Select, "select", "mapping.view"),
 ];
 
 const DIRECTIONS: [Button; 4] = [Button::Up, Button::Down, Button::Left, Button::Right];
@@ -75,7 +76,7 @@ fn index(button: Button) -> Option<usize> {
 
 /// 画面に出す、ゲームパッドのボタンの名前。
 pub fn source_name(button: Button) -> &'static str {
-    index(button).map_or("十字キー", |index| BUTTONS[index].2)
+    index(button).map_or(text!("pad.dpad"), |index| get(BUTTONS[index].2))
 }
 
 /// 押しているもののうち、割り当てに使えるボタンを1つ選ぶ。

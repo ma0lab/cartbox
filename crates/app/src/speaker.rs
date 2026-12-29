@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cartbox_core_api::Audio;
+use cartbox_text::text;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, OutputCallbackInfo, Stream};
 
@@ -30,7 +31,7 @@ impl Speaker {
     pub fn open() -> Result<Self, String> {
         let device = cpal::default_host()
             .default_output_device()
-            .ok_or("スピーカーが見つかりません")?;
+            .ok_or(text!("sound.no_speaker"))?;
         let config = device
             .default_output_config()
             .map_err(|error| error.to_string())?

@@ -2,6 +2,7 @@
 
 use std::time::SystemTime;
 
+use cartbox_text::text;
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 
 use crate::records::Records;
@@ -14,9 +15,9 @@ pub fn in_words(seconds: u64) -> Option<String> {
     let minutes = seconds / 60;
     match (minutes / 60, minutes % 60) {
         (0, 0) => None,
-        (0, minutes) => Some(format!("{minutes}分")),
-        (hours, 0) => Some(format!("{hours}時間")),
-        (hours, minutes) => Some(format!("{hours}時間{minutes}分")),
+        (0, minutes) => Some(text!("playtime.minutes", minutes = minutes)),
+        (hours, 0) => Some(text!("playtime.hours", hours = hours)),
+        (hours, minutes) => Some(text!("playtime.both", hours = hours, minutes = minutes)),
     }
 }
 
@@ -35,11 +36,11 @@ pub fn moment_in_words(time: SystemTime) -> String {
 fn date_in_words(date: NaiveDate, today: NaiveDate) -> String {
     match (today - date).num_days() {
         // パソコンの時計が戻ったときは、先の日付になる。
-        ..=0 => "きょう".to_owned(),
-        1 => "きのう".to_owned(),
-        days @ 2..7 => format!("{days}日前"),
-        _ if date.year() == today.year() => date.format("%-m月%-d日").to_string(),
-        _ => date.format("%Y年%-m月%-d日").to_string(),
+        ..=0 => text!("date.today").to_owned(),
+        1 => text!("date.yesterday").to_owned(),
+        days @ 2..7 => text!("date.days_ago", days = days),
+        _ if date.year() == today.year() => date.format(text!("date.this_year")).to_string(),
+        _ => date.format(text!("date.full")).to_string(),
     }
 }
 
@@ -52,10 +53,10 @@ mod tests {
         for (seconds, expected) in [
             (0, None),
             (59, None),
-            (60, Some("1分")),
-            (3_599, Some("59分")),
-            (3_600, Some("1時間")),
-            (11_520, Some("3時間12分")),
+            (60, Some("1 min")),
+            (3_599, Some("59 min")),
+            (3_600, Some("1 hr")),
+            (11_520, Some("3 hr 12 min")),
         ] {
             assert_eq!(in_words(seconds).as_deref(), expected, "{seconds}");
         }
@@ -65,12 +66,12 @@ mod tests {
     fn dates_are_written_in_words() {
         let date = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
         for (played, expected) in [
-            (date(2026, 12, 28), "きょう"),
-            (date(2026, 12, 27), "きょう"),
-            (date(2026, 12, 26), "きのう"),
-            (date(2026, 12, 21), "6日前"),
-            (date(2026, 12, 20), "12月20日"),
-            (date(2025, 4, 1), "2025年4月1日"),
+            (date(2026, 12, 28), "Today"),
+            (date(2026, 12, 27), "Today"),
+            (date(2026, 12, 26), "Yesterday"),
+            (date(2026, 12, 21), "6 days ago"),
+            (date(2026, 12, 20), "Dec 20"),
+            (date(2025, 4, 1), "Apr 1, 2025"),
         ] {
             assert_eq!(date_in_words(played, date(2026, 12, 27)), expected);
         }

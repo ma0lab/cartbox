@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use cartbox_core_api::SaveError;
+use cartbox_text::text;
 
 #[derive(Debug)]
 pub enum Error {
@@ -25,21 +26,25 @@ impl fmt::Display for Error {
                 .into_owned()
         };
         match self {
-            Self::Read(path, error) => write!(f, "セーブ「{}」を読めません: {error}", name(path)),
-            Self::Load(path, error) => write!(f, "セーブ「{}」を使えません: {error}", name(path)),
-            Self::Write(path, error) => {
-                write!(f, "セーブ「{}」を保存できません: {error}", name(path))
+            Self::Read(path, error) => {
+                f.write_str(&text!("save.unreadable", name = name(path), error = error))
             }
-            Self::Backup(path, error) => write!(
-                f,
-                "バックアップを残せないため、セーブを保存していません（{}）: {error}",
-                path.display()
-            ),
-            Self::BackupCopy(path, error) => write!(
-                f,
-                "セーブは保存しましたが、バックアップを残せません（{}）: {error}",
-                path.display()
-            ),
+            Self::Load(path, error) => {
+                f.write_str(&text!("save.unusable", name = name(path), error = error))
+            }
+            Self::Write(path, error) => {
+                f.write_str(&text!("save.not_written", name = name(path), error = error))
+            }
+            Self::Backup(path, error) => f.write_str(&text!(
+                "save.no_backup",
+                path = path.display(),
+                error = error
+            )),
+            Self::BackupCopy(path, error) => f.write_str(&text!(
+                "save.saved_without_backup",
+                path = path.display(),
+                error = error
+            )),
         }
     }
 }

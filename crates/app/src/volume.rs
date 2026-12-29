@@ -1,3 +1,4 @@
+use cartbox_text::text;
 use eframe::egui::{Context, Event, Key};
 
 use crate::controls::is_shortcut;
@@ -58,9 +59,12 @@ impl Volume {
 
     pub fn label(&self) -> String {
         if self.is_muted {
-            "ミュート".to_owned()
+            text!("settings.mute").to_owned()
         } else {
-            format!("音量 {}%", u32::from(self.level) * 100 / u32::from(STEPS))
+            text!(
+                "volume.level",
+                percent = u32::from(self.level) * 100 / u32::from(STEPS)
+            )
         }
     }
 
@@ -123,15 +127,18 @@ mod tests {
     #[test]
     fn keys_change_the_volume_within_the_range() {
         let mut volume = Volume::default();
-        assert_eq!(volume.label(), "音量 70%");
+        assert_eq!(volume.label(), "Volume 70%");
         for _ in 0..20 {
             assert!(press(&mut volume, Key::Num0, false));
         }
-        assert_eq!((volume.label().as_str(), volume.gain()), ("音量 100%", 1.0));
+        assert_eq!(
+            (volume.label().as_str(), volume.gain()),
+            ("Volume 100%", 1.0)
+        );
         for _ in 0..20 {
             press(&mut volume, Key::Num9, false);
         }
-        assert_eq!((volume.label().as_str(), volume.gain()), ("音量 0%", 0.0));
+        assert_eq!((volume.label().as_str(), volume.gain()), ("Volume 0%", 0.0));
         assert!(!press(&mut volume, Key::X, false));
     }
 
@@ -141,7 +148,7 @@ mod tests {
             for modifiers in [Modifiers::COMMAND, Modifiers::CTRL, Modifiers::ALT] {
                 let mut volume = Volume::default();
                 assert!(!press_with(&mut volume, key, false, modifiers));
-                assert_eq!(volume.label(), "音量 70%", "{key:?} {modifiers:?}");
+                assert_eq!(volume.label(), "Volume 70%", "{key:?} {modifiers:?}");
             }
             let mut volume = Volume::default();
             assert!(press_with(&mut volume, key, false, Modifiers::SHIFT));
@@ -154,12 +161,12 @@ mod tests {
         let gain = volume.gain();
         // 押したままにしても、1回だけ切り替わる。
         press(&mut volume, Key::M, true);
-        assert_eq!((volume.label().as_str(), volume.gain()), ("ミュート", 0.0));
+        assert_eq!((volume.label().as_str(), volume.gain()), ("Mute", 0.0));
         press(&mut volume, Key::M, false);
         assert_eq!(volume.gain(), gain);
 
         press(&mut volume, Key::M, false);
         press(&mut volume, Key::Num9, false);
-        assert_eq!(volume.label(), "音量 60%");
+        assert_eq!(volume.label(), "Volume 60%");
     }
 }

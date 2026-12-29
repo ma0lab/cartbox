@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use cartbox_core_api::{Button, Buttons, SystemInfo};
+use cartbox_text::{get, text};
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
     Vec2, pos2, vec2,
@@ -66,11 +67,11 @@ pub enum Order {
     Playtime,
 }
 
-/// 並べ替えの種類と、名前・添える説明。
+/// 並べ替えの種類と、名前・添える説明のキー。説明の無いものは、空にする。
 const ORDERS: [(Order, popup::Item); 3] = [
-    (Order::Name, ("名前", "A→Z・あ→ん")),
-    (Order::Recent, ("最近", "")),
-    (Order::Playtime, ("遊んだ時間", "")),
+    (Order::Name, ("browse.name", "browse.name_note")),
+    (Order::Recent, ("browse.recent", "")),
+    (Order::Playtime, ("browse.playtime", "")),
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,9 +166,9 @@ impl Browse {
     pub fn reason(&self) -> &'static str {
         let query = self.query.as_deref().unwrap_or_default();
         if !query.trim().is_empty() {
-            "見つかりませんでした"
+            text!("browse.nothing_found")
         } else {
-            "ゲームを右クリックして「お気に入りに入れる」を選ぶと、ここに並びます"
+            text!("browse.no_favorites")
         }
     }
 
@@ -221,7 +222,7 @@ impl Browse {
         let Some(orders) = &mut self.orders else {
             return;
         };
-        let items = ORDERS.map(|(_, item)| item);
+        let items = ORDERS.map(|(_, (name, note))| (get(name), get(note)));
         let change = orders.show(context, pressed, ORDER_WIDTH, 0.0, &items, |_, _| {});
         if let Some(change) = change {
             self.orders = None;
@@ -253,7 +254,7 @@ impl Browse {
         self.show_search(ui, places.search.translate(shift), is_usable);
 
         let place = places.order.translate(shift);
-        let response = chip(ui, place, "並べ替え", self.orders.is_some());
+        let response = chip(ui, place, text!("browse.order"), self.orders.is_some());
         draw_name(&painter, place.left_center(), self.order_name(), FAINT);
         let arrow = place.right_center() - vec2(CHIP_PADDING + 3.0, 0.0);
         Icon::Down.draw(&painter, arrow, 5.0, FAINT);
@@ -266,8 +267,8 @@ impl Browse {
         }
 
         for (place, (arrangement, icon, name)) in places.arrangements.into_iter().zip([
-            (Arrangement::Cards, Icon::Cards, "棚に並べる"),
-            (Arrangement::Rows, Icon::Rows, "縦一列に並べる"),
+            (Arrangement::Cards, Icon::Cards, text!("browse.as_shelf")),
+            (Arrangement::Rows, Icon::Rows, text!("browse.as_list")),
         ]) {
             let place = place.translate(shift);
             let is_now = self.view.arrangement == arrangement;
@@ -284,9 +285,9 @@ impl Browse {
     fn show_search(&mut self, ui: &mut Ui, place: Rect, is_usable: bool) {
         let painter = ui.painter().clone();
         let Some(query) = &mut self.query else {
-            let response = chip(ui, place, "検索", false);
+            let response = chip(ui, place, text!("browse.search"), false);
             Icon::Search.draw(&painter, place.center(), 8.0, FAINT);
-            if response.on_hover_text("検索").clicked() && is_usable {
+            if response.on_hover_text(text!("browse.search")).clicked() && is_usable {
                 self.open_search();
             }
             return;
@@ -310,7 +311,7 @@ impl Browse {
         if std::mem::take(&mut self.needs_focus) {
             response.request_focus();
         }
-        let response = ui.interact(close, ui.id().with("検索をやめる"), Sense::CLICK);
+        let response = ui.interact(close, ui.id().with("end search"), Sense::CLICK);
         let color = if response.hovered() { TEXT } else { FAINT };
         Icon::Close.draw(&painter, close.center() - vec2(2.0, 0.0), 6.0, color);
         if response.clicked() {
@@ -320,7 +321,7 @@ impl Browse {
 
     fn order_name(&self) -> &'static str {
         let order = ORDERS.iter().find(|(order, _)| *order == self.view.order);
-        order.map_or("", |(_, (name, _))| name)
+        order.map_or("", |(_, (name, _))| get(name))
     }
 
     /// `width` の幅で出すときの、帯の高さ。
@@ -419,8 +420,8 @@ fn search_id() -> egui::Id {
 /// タブと、その名前。機種は、ゲームのあるものだけを出す。
 fn tabs(items: &[Item]) -> Vec<(Tab, String)> {
     let mut tabs = vec![
-        (Tab::All, "すべて".to_owned()),
-        (Tab::Favorites, "お気に入り".to_owned()),
+        (Tab::All, text!("browse.all").to_owned()),
+        (Tab::Favorites, text!("browse.favorites").to_owned()),
     ];
     let systems = crate::systems::all().map(|system| system.id);
     let systems = systems.filter(|id| items.iter().any(|item| item.system.id == *id));

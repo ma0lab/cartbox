@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use cartbox_core_api::{Button, Buttons};
+use cartbox_text::text;
 use eframe::egui::emath::ease_in_ease_out;
 use eframe::egui::{
     self, Color32, Context, FontId, Painter, Pos2, Rect, Response, Sense, Shadow, Stroke, Ui, Vec2,
@@ -57,10 +58,10 @@ pub const BUTTONS: usize = 1;
 impl Item {
     fn name(self) -> &'static str {
         match self {
-            Self::Power => "棚に戻る",
-            Self::Disc => "ディスク",
-            Self::Resume => "つづける",
-            Self::Settings => "設定",
+            Self::Power => text!("menu.shelf"),
+            Self::Disc => text!("menu.disc"),
+            Self::Resume => text!("menu.resume"),
+            Self::Settings => text!("common.settings"),
         }
     }
 }

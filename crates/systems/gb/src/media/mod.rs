@@ -5,6 +5,7 @@ mod mapper;
 mod mbc7;
 
 use cartbox_core_api::{CARTRIDGE_SAVE, LoadError, SaveError, SaveInfo, Tilt};
+use cartbox_text::text;
 
 use clock::Clock;
 use mapper::{External, Kind, Mapper};
@@ -37,9 +38,9 @@ pub struct Cartridge {
 impl Cartridge {
     pub fn new(rom: Vec<u8>) -> Result<Self, LoadError> {
         if rom.len() < MIN_ROM_SIZE || !rom.len().is_power_of_two() {
-            return Err(LoadError::Invalid(format!(
-                "ROMの大きさが違います（{}バイト）",
-                rom.len()
+            return Err(LoadError::Invalid(text!(
+                "rom.wrong_size",
+                size = rom.len()
             )));
         }
         let mbc3 = Kind::Mbc3 {
@@ -66,7 +67,10 @@ impl Cartridge {
             0x1E => (Kind::Mbc5 { rumble: true }, true, true),
             0x22 => (Kind::Mbc7, true, true),
             kind => {
-                return Err(LoadError::Unsupported(format!("カセットの種類 {kind:02X}")));
+                return Err(LoadError::Unsupported(text!(
+                    "rom.cartridge_kind",
+                    kind = format!("{:02X}", kind)
+                )));
             }
         };
         let ram_size = match (has_ram, kind) {
@@ -250,8 +254,9 @@ fn ram_size(code: u8) -> Result<usize, LoadError> {
         4 => 0x2_0000,
         5 => 0x1_0000,
         _ => {
-            return Err(LoadError::Invalid(format!(
-                "カセットのRAMの大きさ {code:02X}"
+            return Err(LoadError::Invalid(text!(
+                "rom.ram_size",
+                code = format!("{:02X}", code)
             )));
         }
     })
