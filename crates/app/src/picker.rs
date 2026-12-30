@@ -13,6 +13,11 @@ pub fn pick_folder() -> Option<PathBuf> {
     pick(true, text!("picker.games"), text!("picker.use_folder"))
 }
 
+/// バックアップを残す場所を選ぶ。選ばずに閉じたときは `None`。選び終わるまで待つ。
+pub fn pick_backups() -> Option<PathBuf> {
+    pick(true, text!("picker.backups"), text!("picker.use_folder"))
+}
+
 /// 選ばずに閉じたときは `None`。選び終わるまで待つ。
 pub fn pick_picture() -> Option<PathBuf> {
     pick(false, text!("picker.label"), text!("picker.use_image"))
@@ -20,6 +25,8 @@ pub fn pick_picture() -> Option<PathBuf> {
 
 /// `folder` を、OS のフォルダの画面で開く。
 pub fn reveal(folder: &Path) -> io::Result<()> {
+    // 無いフォルダを渡しても、開くほうのプログラムの失敗は、ここに届かない。
+    folder.metadata()?;
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -42,6 +49,7 @@ fn pick(is_folder: bool, message: &str, prompt: &str) -> Option<PathBuf> {
     let panel = NSOpenPanel::openPanel(MainThreadMarker::new()?);
     panel.setCanChooseFiles(!is_folder);
     panel.setCanChooseDirectories(is_folder);
+    panel.setCanCreateDirectories(is_folder);
     panel.setMessage(Some(&NSString::from_str(message)));
     panel.setPrompt(Some(&NSString::from_str(prompt)));
     if panel.runModal() != NSModalResponseOK {

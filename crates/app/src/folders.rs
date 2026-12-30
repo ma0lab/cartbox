@@ -13,6 +13,11 @@ pub fn saves(data: &Path) -> PathBuf {
     data.join("saves")
 }
 
+/// ゲームの置き場に、このパソコンの中を選んだときのフォルダ。
+pub fn games(data: &Path) -> PathBuf {
+    data.join("games")
+}
+
 fn data() -> Option<PathBuf> {
     let absolute = |name| {
         env::var_os(name)

@@ -17,5 +17,7 @@ pub const FAINT: Color32 = Color32::from_rgb(0x9A, 0xA0, 0xB0);
 pub const HIGHLIGHT: Color32 = Color32::WHITE;
 /// 文字やボタンをのせる板。
 pub const PANEL: Color32 = Color32::from_rgb(0x28, 0x2C, 0x39);
+/// 気をつけてほしいことの印。
+pub const AMBER: Color32 = Color32::from_rgb(0xF2, 0xB5, 0x3C);
 /// 明るい色の上の文字。
 pub const INK: Color32 = Color32::from_rgb(0x1A, 0x1C, 0x24);

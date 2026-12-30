@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cartbox_core_api::{Button, Buttons, CartridgeShape, Frame, SystemInfo};
-use cartbox_library::{GamePlace, find_games, name_order};
+use cartbox_library::{GamePlace, Places, find_games, name_order};
 use cartbox_text::{get, text};
 use eframe::egui::emath::{GuiRounding, TSTransform, ease_in_ease_out};
 use eframe::egui::epaint::RectShape;
@@ -37,7 +37,7 @@ use crate::slot::{Slot, Step};
 use crate::tool::{Added, Event, Listed, Listing, Tool};
 use crate::trim::Trim;
 use crate::widgets::{WHOLE, draw_elided, draw_text, draw_white_button, elided, emblem};
-use crate::{board, covers, disc, folders, labels, picker, scenery, shell, systems};
+use crate::{board, covers, disc, labels, picker, scenery, shell, systems};
 
 /// カセットの1ミリを、何ポイントで描くか。
 pub const SCALE: f32 = 2.5;
@@ -113,6 +113,8 @@ enum Reveal {
 pub enum Request {
     Open(PathBuf),
     ChooseFolder,
+    /// ゲームを入れてもらうために、置き場を OS の画面で開く。
+    OpenFolder,
     /// 棚のフォルダにゲームが増えたので、並べ直して、それを選ぶ。
     Added(Added),
     /// 見た目を変えているカセットの、ラベルに貼る画像を選ぶ。
@@ -173,8 +175,10 @@ pub struct Shelf {
     labels: Option<PathBuf>,
     /// 自分で選んだラベルの画像の置き場。
     covers: Option<PathBuf>,
-    /// 全機種のセーブのフォルダ。
-    saves: Option<PathBuf>,
+    /// セーブの置き場。
+    places: Option<Places>,
+    /// 置き場が、このアプリのデータの中か。
+    is_inside: bool,
     /// 選んでいるカセットの番号。
     selected: usize,
     reveal: Reveal,
@@ -205,7 +209,6 @@ impl Shelf {
             sets: SetRecords::load(data.join("discs.json")),
             labels: Some(data.join("labels")),
             covers: Some(data.join("covers")),
-            saves: Some(folders::saves(data)),
             ..Self::default()
         }
     }
@@ -213,6 +216,17 @@ impl Shelf {
     /// 覚えておく並べ方。
     pub fn view(&self) -> &View {
         &self.browse.view
+    }
+
+    /// `is_inside` は、ゲームの置き場が、このアプリのデータの中か。
+    pub fn set_places(&mut self, places: Option<Places>, is_inside: bool) {
+        self.places = places;
+        self.is_inside = is_inside;
+    }
+
+    /// 置き場にゲームが1つも無いか。
+    pub fn is_empty(&self) -> bool {
+        self.folder.is_some() && self.failed_at.is_none() && self.cartridges.is_empty()
     }
 
     pub fn set_view(&mut self, view: View) {
@@ -686,8 +700,8 @@ impl Shelf {
             root: self.folder.as_deref(),
             file: cartridge.path(),
         };
-        let saves = self.saves.as_deref().unwrap_or(Path::new(""));
-        let saved_at = game.saved_at(saves, cartridge.system.saves);
+        let places = self.places.as_ref();
+        let saved_at = places.and_then(|places| game.saved_at(places, cartridge.system.saves));
         self.details = Some(Details::new(index, corner, saved_at));
     }
 
@@ -869,7 +883,11 @@ impl Shelf {
                 draw_wall(ui.painter(), ui.max_rect());
                 if self.cartridges.is_empty() {
                     if self.show_guide(ui) {
-                        request = request.take().or(Some(Request::ChooseFolder));
+                        request = request.take().or(Some(if self.can_put_games() {
+                            Request::OpenFolder
+                        } else {
+                            Request::ChooseFolder
+                        }));
                     }
                 } else {
                     grid = Some(self.show_cartridges(ui, pressed));
@@ -907,7 +925,12 @@ impl Shelf {
         (none, pressed)
     }
 
-    /// 並べるものが無いときの案内。置き場を選ぶボタンが押されたら `true`。
+    /// ゲームを入れてもらうだけでよいか。置き場はデータの中にあり、探しにくいので、開くボタンを出す。
+    fn can_put_games(&self) -> bool {
+        self.is_inside && self.is_empty()
+    }
+
+    /// 並べるものが無いときの案内。ボタンが押されたら `true`。
     fn show_guide(&self, ui: &mut Ui) -> bool {
         let text = match (self.folder.is_some(), picker::IS_AVAILABLE) {
             _ if self.failed_at.is_some() => {
@@ -917,6 +940,7 @@ impl Shelf {
             (false, false) => {
                 text!("shelf.drag")
             }
+            _ if self.can_put_games() => text!("shelf.empty_inside"),
             (true, _) => text!("shelf.empty"),
         };
         let mut is_clicked = false;
@@ -925,8 +949,12 @@ impl Shelf {
             ui.label(egui::RichText::new(text).size(18.0).color(TEXT));
             if picker::IS_AVAILABLE {
                 ui.add_space(18.0);
-                let button =
-                    button_of(text!("shelf.choose_button"), 16.0).min_size(vec2(230.0, 44.0));
+                let name = if self.can_put_games() {
+                    text!("settings.open_folder")
+                } else {
+                    text!("shelf.choose_button")
+                };
+                let button = button_of(name, 16.0).min_size(vec2(230.0, 44.0));
                 is_clicked = ui.add(button).clicked();
             }
         });

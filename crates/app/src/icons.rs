@@ -6,6 +6,8 @@ use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2
 pub enum Icon {
     Gamepad,
     Folder,
+    /// ノートパソコン。
+    Computer,
     Clock,
     Play,
     Power,
@@ -62,6 +64,11 @@ impl Icon {
                     [-1.0, 0.75],
                 ];
                 painter.add(Shape::closed_line(outline.map(at).to_vec(), stroke));
+            }
+            Self::Computer => {
+                let screen = Rect::from_center_size(at([0.0, -0.18]), vec2(2.18, 1.36) * radius);
+                painter.rect_stroke(screen, radius * 0.18, stroke, StrokeKind::Middle);
+                line(&[[-1.45, 0.82], [1.45, 0.82]]);
             }
             Self::Clock => {
                 painter.circle_stroke(center, radius, stroke);
