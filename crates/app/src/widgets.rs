@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
-    Align, Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Response, Vec2, pos2,
+    Align, Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Response, Shape, Stroke, Vec2,
+    pos2, vec2,
 };
 
-use crate::colors::TEXT;
+use crate::colors::{AMBER, INK, TEXT};
 use crate::scenery::glow;
 
 /// 絵の全体。
@@ -78,6 +79,18 @@ pub fn draw_elided(
     let galley = elided(painter, text.to_owned(), font, color, width, 1, align);
     let corner = pos2(at.x, at.y - galley.size().y / 2.0);
     painter.galley(corner, galley, color);
+}
+
+/// 気をつけてほしいことの印。黄色い三角に「!」。
+pub fn draw_warning(painter: &Painter, center: Pos2, radius: f32) {
+    let at = |x: f32, y: f32| center + vec2(x, y) * radius;
+    let corners = vec![at(0.0, -1.0), at(1.08, 0.85), at(-1.08, 0.85)];
+    // 縁も塗って、角を丸くする。
+    let edge = Stroke::new(radius * 0.25, AMBER);
+    painter.add(Shape::convex_polygon(corners, AMBER, edge));
+    let mark = Stroke::new(radius * 0.2, INK);
+    painter.line_segment([at(0.0, -0.35), at(0.0, 0.25)], mark);
+    painter.circle_filled(at(0.0, 0.55), radius * 0.12, INK);
 }
 
 /// ゲーム機の本体のランプ。`light` は、点いているときの色で、消えていれば `None`。

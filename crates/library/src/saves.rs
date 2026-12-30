@@ -28,6 +28,8 @@ pub struct Places {
     /// 全機種のセーブのフォルダ。
     pub saves: PathBuf,
     pub backups: BackupPlace,
+    /// 前に選んでいたゲームの置き場。新しいものが先。
+    pub earlier_roots: Vec<PathBuf>,
 }
 
 /// ゲーム1本の場所。セーブは、機種と、ゲームの置き場の中の場所と名前で見分ける。
@@ -40,6 +42,38 @@ pub struct GamePlace<'a> {
     /// ゲームの置き場。
     pub root: Option<&'a Path>,
     pub file: &'a Path,
+}
+
+/// ゲームのセーブの場所。
+struct OwnSave {
+    path: PathBuf,
+    /// 前の置き場で遊んだセーブ。まだ `path` には無い。
+    earlier: Option<PathBuf>,
+}
+
+impl OwnSave {
+    fn at(path: PathBuf) -> Self {
+        Self {
+            path,
+            earlier: None,
+        }
+    }
+
+    /// 前の置き場で遊んだセーブを、いまの場所に移し、使う場所を返す。
+    ///
+    /// 移しておくと、このあと置き場ごとほかのディスクに移しても、続きから遊べる。
+    /// 写すだけだと、前の置き場に戻したときに、古いほうを読んでしまう。
+    fn settle(self) -> PathBuf {
+        let Some(earlier) = self.earlier else {
+            return self.path;
+        };
+        // リンクは、移すと、つながらなくなることがある。
+        let is_moved = !earlier.is_symlink()
+            && create_parent(&self.path)
+                .and_then(|()| fs::rename(&earlier, &self.path))
+                .is_ok();
+        if is_moved { self.path } else { earlier }
+    }
 }
 
 impl GamePlace<'_> {
@@ -55,26 +89,83 @@ impl GamePlace<'_> {
         format!("{} [{number:08x}]", stem.to_string_lossy())
     }
 
-    /// 全機種のセーブのフォルダ `saves` の中の、このゲームのセーブ。
+    /// このゲームのセーブ。まだ無ければ、作る場所。
+    ///
+    /// 置き場を、いまのものの上や中のフォルダに変えても続くよう、前の置き場で遊んだセーブを探す。
+    fn own_save(&self, places: &Places, id: &str) -> Result<OwnSave, Error> {
+        let own = self.root.and_then(|root| self.save_in(root, places, id));
+        // リンク先の無いリンクも、あるとみなす。
+        let exists = |path: &Path| path.symlink_metadata().is_ok();
+        if let Some(own) = own.as_ref().filter(|own| exists(own)) {
+            return Ok(OwnSave::at(own.clone()));
+        }
+        if let Some(own) = &own {
+            refuse_broken_links(&places.saves, own)?;
+        }
+        let roots = places.earlier_roots.iter();
+        for root in roots.filter(|root| self.may_be_in(root)) {
+            let Some(path) = self.save_in(root, places, id) else {
+                continue;
+            };
+            refuse_broken_links(&places.saves, &path)?;
+            if exists(&path) && !self.is_anothers(root) {
+                return Ok(match own {
+                    Some(own) => OwnSave {
+                        path: own,
+                        earlier: Some(path),
+                    },
+                    None => OwnSave::at(path),
+                });
+            }
+        }
+        Ok(OwnSave::at(
+            own.unwrap_or_else(|| self.apart_save(places, id)),
+        ))
+    }
+
+    /// 置き場が `root` だったときのセーブを、いまの置き場では、同じ名前の別のゲームが使うか。
+    fn is_anothers(&self, root: &Path) -> bool {
+        let inside = self.inside(&root.join(GAMES_FOLDER));
+        let inside = inside.or_else(|| self.inside(root));
+        let (Some(now), Some(inside)) = (self.root, inside) else {
+            return false;
+        };
+        let own = self.folder();
+        let folders = [now.join(GAMES_FOLDER).join(&inside), now.join(&inside)];
+        folders.iter().any(|folder| {
+            let is_same = |path: PathBuf| {
+                path.file_stem() == self.file.file_stem()
+                    && path.extension().is_some_and(|extension| extension != "sav")
+            };
+            let mut entries = fs::read_dir(folder).into_iter().flatten().flatten();
+            fs::canonicalize(folder).ok() != own && entries.any(|entry| is_same(entry.path()))
+        })
+    }
+
+    /// 前の置き場 `root` の中にありそうか。もう使っていない遅いディスクを調べないよう、書いてある場所だけで決める。
+    fn may_be_in(&self, root: &Path) -> bool {
+        let is_inside = |path: Option<PathBuf>| path.is_some_and(|path| path.starts_with(root));
+        is_inside(std::path::absolute(self.file).ok()) || is_inside(self.folder())
+    }
+
+    /// 置き場が `root` のときのセーブ。外にあれば `None`。
     ///
     /// `games` の中と外は、同じ場所とみなす。ゲームを `games` に移しても、続きから遊べる。
-    fn own_save(&self, saves: &Path, id: &str) -> PathBuf {
-        match self.inside_games().or_else(|| self.inside(self.root?)) {
-            Some(inside) => {
-                let folder = saves.join(self.system).join(inside);
-                folder.join(self.save_name(id))
-            }
-            None => self.apart_save(saves, id),
-        }
+    fn save_in(&self, root: &Path, places: &Places, id: &str) -> Option<PathBuf> {
+        let inside = self
+            .inside(&root.join(GAMES_FOLDER))
+            .or_else(|| self.inside(root))?;
+        let folder = places.saves.join(self.system).join(inside);
+        Some(folder.join(self.save_name(id)))
     }
 
     /// 置き場の外にあるときのセーブ。同じ名前のゲームとは、ファイルの場所の番号で分ける。
-    fn apart_save(&self, saves: &Path, id: &str) -> PathBuf {
+    fn apart_save(&self, places: &Places, id: &str) -> PathBuf {
         let folder = self.folder().unwrap_or_default();
         let path = folder.join(self.file.file_name().unwrap_or_default());
         let name = self.numbered_name(content_number(path.as_os_str().as_encoded_bytes()));
         let name = format!("{name}.{}", extension(id));
-        saves.join(self.system).join(name)
+        places.saves.join(self.system).join(name)
     }
 
     /// まだ [`GamePlace::own_save`] が無いときに、セーブを探す場所。先にあるものを優先する。
@@ -82,22 +173,23 @@ impl GamePlace<'_> {
     /// 置き場を選ぶ前に遊んでいれば、そのセーブ。
     /// ゲームの置き場の `games/<機種>/` にあるゲームでは、`saves/<機種>/` を先に見る。
     /// どこにあるゲームでも、ゲームの隣を見る。
-    fn earlier_saves(&self, saves: &Path, id: &str) -> Vec<PathBuf> {
+    fn earlier_saves(&self, places: &Places, id: &str) -> Vec<PathBuf> {
         let dumped = self.inside_games().zip(self.root).map(|(inside, root)| {
             let folder = root.join(SAVES_FOLDER).join(inside);
             folder.join(self.save_name(id))
         });
         let beside = self.file.with_extension(extension(id));
-        let paths = [Some(self.apart_save(saves, id)), dumped, Some(beside)];
+        let paths = [Some(self.apart_save(places, id)), dumped, Some(beside)];
         paths.into_iter().flatten().collect()
     }
 
-    /// `ids` のセーブを、最後に保存した時刻。1つも無ければ `None`。`saves` は全機種のセーブのフォルダ。
-    pub fn saved_at(&self, saves: &Path, ids: &[&str]) -> Option<SystemTime> {
+    /// `ids` のセーブを、最後に保存した時刻。1つも無ければ `None`。
+    pub fn saved_at(&self, places: &Places, ids: &[&str]) -> Option<SystemTime> {
         let time = |path: PathBuf| fs::metadata(path).ok()?.modified().ok();
         let times = ids.iter().filter_map(|id| {
-            let own = time(self.own_save(saves, id));
-            own.or_else(|| self.earlier_saves(saves, id).into_iter().find_map(time))
+            let own = self.own_save(places, id).ok()?;
+            let own = time(own.earlier.unwrap_or(own.path));
+            own.or_else(|| self.earlier_saves(places, id).into_iter().find_map(time))
         });
         times.max()
     }
@@ -190,7 +282,7 @@ impl Saves {
     ) -> Result<Self, Error> {
         let mut entries = Vec::new();
         for info in core.saves() {
-            let own = game.own_save(&places.saves, info.id);
+            let own = game.own_save(places, info.id)?.settle();
             refuse_broken_links(&places.saves, &own)?;
             let path = follow_link(own)?;
             let load = |core: &mut dyn Core, path: &Path, data: &[u8]| {
@@ -199,7 +291,7 @@ impl Saves {
             };
             if let Some(data) = read_save(&path)? {
                 load(core, &path, &data)?;
-            } else if let Some((from, data)) = earlier_save(game, &places.saves, info.id)? {
+            } else if let Some((from, data)) = earlier_save(game, places, info.id)? {
                 load(core, &from, &data)?;
                 copy_in(&from, &path, &data).map_err(|error| Error::Write(path.clone(), error))?;
             }
@@ -349,10 +441,10 @@ fn copy_in(from: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
 /// 写して使うセーブの、場所と中身。吸い出したセーブや、ほかのエミュレーターのセーブなど。
 fn earlier_save(
     game: GamePlace<'_>,
-    saves: &Path,
+    places: &Places,
     id: &str,
 ) -> Result<Option<(PathBuf, Vec<u8>)>, Error> {
-    for path in game.earlier_saves(saves, id) {
+    for path in game.earlier_saves(places, id) {
         if let Some(root) = game.root {
             refuse_broken_links(&root.join(SAVES_FOLDER), &path)?;
         }
@@ -401,10 +493,12 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 
 /// 置き場のフォルダが無ければ、作ってから [`write_atomically`] で書く。
 pub fn write_with_folder(path: &Path, data: &[u8]) -> io::Result<()> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
+    create_parent(path)?;
     write_atomically(path, data)
+}
+
+fn create_parent(path: &Path) -> io::Result<()> {
+    path.parent().map_or(Ok(()), fs::create_dir_all)
 }
 
 /// 途中で止まっても、前の中身か新しい中身のどちらかが残る。
@@ -547,6 +641,7 @@ mod tests {
             Places {
                 saves: self.path("data/saves"),
                 backups: BackupPlace::new(self.path("data/backups"), None),
+                earlier_roots: Vec::new(),
             }
         }
 
@@ -620,7 +715,11 @@ mod tests {
             system: "ps1",
             ..place(Some(&root), &file)
         };
-        let last = || game.saved_at(&saves, &["memcard1", "memcard2"]);
+        let places = Places {
+            saves: saves.clone(),
+            ..files.places()
+        };
+        let last = || game.saved_at(&places, &["memcard1", "memcard2"]);
         assert_eq!(last(), None);
         let now = SystemTime::now();
         let put = |path: PathBuf, ago| {
@@ -641,7 +740,7 @@ mod tests {
             put(saves.join("ps1").join(name), ago);
         }
         assert_eq!(last(), Some(now - Duration::from_secs(10)));
-        assert_eq!(game.saved_at(&saves, &["3"]), None);
+        assert_eq!(game.saved_at(&places, &["3"]), None);
     }
 
     #[test]
@@ -1062,6 +1161,124 @@ mod tests {
         assert_eq!(play("後", "前/2周目/a.gb", [9, 9]), [3, 3]);
     }
 
+    /// 置き場を、上や中のフォルダに選び直しても、続きから始まる。戻しても、同じセーブを使う。
+    #[test]
+    fn saves_go_on_after_another_folder_is_chosen() {
+        let files = Files::new();
+        fs::create_dir_all(files.path("roms/GB")).unwrap();
+        fs::write(files.path("roms/GB/a.sav"), [1, 1]).unwrap();
+        let play = |root: &str, earlier: &[&str], save| {
+            let (root, file) = (files.path(root), files.path("roms/GB/a.gb"));
+            let places = Places {
+                earlier_roots: earlier.iter().map(|root| files.path(root)).collect(),
+                ..files.places()
+            };
+            let game = place(Some(&root), &file);
+            let mut core = Game::default();
+            let backups = game.backup_folder(NUMBER);
+            let mut saves = Saves::open(&mut core, &places, game, &backups).unwrap();
+            let before = core.save;
+            core.write(save);
+            saves.flush(&core, Instant::now()).unwrap();
+            assert!(game.saved_at(&places, &[CARTRIDGE_SAVE]).is_some());
+            before
+        };
+        assert_eq!(play("roms", &[], [2, 2]), [1, 1]);
+        assert_eq!(play("roms/GB", &["roms"], [3, 3]), [2, 2]);
+        assert_eq!(play("", &["roms/GB", "roms"], [4, 4]), [3, 3]);
+        assert_eq!(play("roms", &["", "roms/GB"], [5, 5]), [4, 4]);
+        // 置き場の外になっても、前の置き場にあったゲームなら続く。
+        assert_eq!(play("ほか", &["roms"], [6, 6]), [5, 5]);
+        assert_eq!(play("roms", &["ほか"], [7, 7]), [6, 6]);
+
+        // 選び直したあとに、フォルダをほかのディスクへ移しても続く。
+        assert_eq!(play("roms/GB", &["roms"], [8, 8]), [7, 7]);
+        fs::create_dir(files.path("外付け")).unwrap();
+        fs::rename(files.path("roms/GB"), files.path("外付け/GB")).unwrap();
+        let mut core = Game::default();
+        files
+            .open_game(&mut core, "外付け/GB", "外付け/GB/a.gb")
+            .unwrap();
+        assert_eq!(core.save, [8, 8]);
+    }
+
+    /// 置き場を選ぶ前に遊んだ古いセーブより、置き場で遊んだ新しいものを使う。
+    #[test]
+    fn the_save_of_an_earlier_library_is_newer() {
+        let files = Files::new();
+        fs::create_dir(files.path("roms")).unwrap();
+        let play = |root: &str, earlier: &[&str], save| {
+            let (root, file) = (files.path(root), files.path("roms/a.gb"));
+            let places = Places {
+                earlier_roots: earlier.iter().map(|root| files.path(root)).collect(),
+                ..files.places()
+            };
+            let game = place(Some(&root), &file);
+            let mut core = Game::default();
+            let backups = game.backup_folder(NUMBER);
+            let mut saves = Saves::open(&mut core, &places, game, &backups).unwrap();
+            let before = core.save;
+            core.write(save);
+            saves.flush(&core, Instant::now()).unwrap();
+            before
+        };
+        assert_eq!(play("無い", &[], [1, 1]), [0, 0]);
+        assert_eq!(play("roms", &[], [2, 2]), [1, 1]);
+        assert_eq!(play("ほか", &["roms"], [3, 3]), [2, 2]);
+        assert_eq!(play("roms", &["ほか"], [4, 4]), [3, 3]);
+    }
+
+    /// 置き場を選び直しても、同じ名前の別のゲームのセーブは使わない。
+    #[test]
+    fn saves_of_games_with_the_same_name_are_not_mixed() {
+        let files = Files::new();
+        for file in ["roms/a.gb", "roms/GB/a.gb", "ほか/a.gb"] {
+            fs::create_dir_all(files.path(file).parent().unwrap()).unwrap();
+            fs::write(files.path(file), "").unwrap();
+        }
+        let play = |file: &str, save| {
+            let (root, file) = (files.path("roms"), files.path(file));
+            let places = Places {
+                earlier_roots: vec![files.path("roms/GB"), files.path("ほか")],
+                ..files.places()
+            };
+            let game = place(Some(&root), &file);
+            let mut core = Game::default();
+            let backups = game.backup_folder(NUMBER);
+            let mut saves = Saves::open(&mut core, &places, game, &backups).unwrap();
+            let before = core.save;
+            core.write(save);
+            saves.flush(&core, Instant::now()).unwrap();
+            before
+        };
+        assert_eq!(play("roms/a.gb", [1, 1]), [0, 0]);
+        assert_eq!(play("roms/GB/a.gb", [2, 2]), [0, 0]);
+        assert_eq!(play("ほか/a.gb", [3, 3]), [0, 0]);
+        assert_eq!(play("roms/a.gb", [4, 4]), [1, 1]);
+        assert_eq!(play("roms/GB/a.gb", [5, 5]), [2, 2]);
+        assert_eq!(play("ほか/a.gb", [6, 6]), [3, 3]);
+    }
+
+    /// 前の置き場のセーブがリンク切れのとき、最初から始めない。
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_link_to_an_earlier_save_is_told() {
+        let files = Files::new();
+        fs::create_dir_all(files.path("roms/GB")).unwrap();
+        fs::create_dir_all(files.path("data/saves/gb")).unwrap();
+        let link = files.path("data/saves/gb/GB");
+        std::os::unix::fs::symlink(files.path("外したディスク"), &link).unwrap();
+        let places = Places {
+            earlier_roots: vec![files.path("roms")],
+            ..files.places()
+        };
+        let (root, file) = (files.path("roms/GB"), files.path("roms/GB/a.gb"));
+        let game = place(Some(&root), &file);
+        let backups = game.backup_folder(NUMBER);
+        let result = Saves::open(&mut Game::default(), &places, game, &backups);
+        assert!(matches!(result, Err(Error::Read(path, _)) if path == link));
+    }
+
     /// ゲームの置き場を選ぶ前に遊んだゲームは、選んだあとも続きから始まる。
     #[test]
     fn games_go_on_after_the_library_is_chosen() {
@@ -1204,7 +1421,12 @@ mod tests {
         let folder = TestFolder::new();
         let file = folder.path().join("ゲーム v1.1.gb");
         let game = place(Some(folder.path()), &file);
-        let save = |id| game.own_save(Path::new("saves"), id);
+        let places = Places {
+            saves: "saves".into(),
+            backups: BackupPlace::new("backups".into(), None),
+            earlier_roots: Vec::new(),
+        };
+        let save = |id| game.own_save(&places, id).unwrap().path;
         assert_eq!(save(CARTRIDGE_SAVE), Path::new("saves/gb/ゲーム v1.1.sav"));
         assert_eq!(
             save("memcard1"),

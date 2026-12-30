@@ -47,6 +47,11 @@ struct Locks {
 
 impl BackupPlace {
     pub fn new(local: PathBuf, chosen: Option<PathBuf>) -> Self {
+        // バックアップのフォルダそのものを選んでも、その中にもう1つ作らない。
+        let chosen = chosen.map(|chosen| match chosen.parent() {
+            Some(parent) if chosen.ends_with(FOLDER) => parent.to_owned(),
+            _ => chosen,
+        });
         Self {
             chosen: chosen.filter(|chosen| chosen.join(FOLDER) != local),
             local,
@@ -65,6 +70,25 @@ impl BackupPlace {
     /// 選んだ場所。選んでいなければ `None`。
     pub fn chosen(&self) -> Option<&Path> {
         self.chosen.as_deref()
+    }
+
+    /// バックアップのあるフォルダ。まだ無ければ、それを作る場所。
+    pub fn folder(&self) -> PathBuf {
+        let Some(chosen) = &self.chosen else {
+            return self.local.clone();
+        };
+        let folder = chosen.join(FOLDER);
+        if folder.is_dir() {
+            folder
+        } else {
+            chosen.clone()
+        }
+    }
+
+    /// `other` と同じディスクに残すか。選んだ場所が見つからない間は、`false`。
+    pub fn is_on_disk_of(&self, other: &Path) -> bool {
+        let chosen = self.chosen.as_deref().unwrap_or(&self.local);
+        self.is_found() && disk(chosen).is_some_and(|chosen| disk(other) == Some(chosen))
     }
 
     /// 選んだ場所が見つかるか。選んでいなければ、いつも見つかる。
@@ -232,6 +256,20 @@ fn is_sent(folder: &Path, data: &[u8], time: &str) -> bool {
         .enumerate()
         .take_while(|(index, name)| *index == 0 || name.starts_with(time));
     recent.any(|(_, name)| fs::read(folder.join(name)).is_ok_and(|sent| sent == data))
+}
+
+/// `path` のあるディスクの番号。まだ無いフォルダは、それを作る場所で調べる。
+#[cfg(unix)]
+fn disk(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+
+    let found = path.ancestors().find_map(|path| fs::metadata(path).ok());
+    found.map(|file| file.dev())
+}
+
+#[cfg(not(unix))]
+fn disk(_: &Path) -> Option<u64> {
+    None
 }
 
 /// 場所が見つかるか。外したディスクの名前のフォルダだけが残っているときは、見つからないとみなす。
@@ -850,5 +888,30 @@ mod tests {
         }
         allow(0o755);
         assert_eq!(send(&place).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_backup_folder_itself_can_be_chosen() {
+        let folder = TestFolder::new();
+        let (place, chosen) = two_places(&folder);
+        assert_eq!(place.folder(), chosen);
+        let inside = chosen.join(FOLDER);
+        fs::create_dir_all(&inside).unwrap();
+        assert_eq!(place.folder(), inside);
+        assert_eq!(place.with_chosen(Some(inside.clone())).folder(), inside);
+        assert_eq!(place.with_chosen(None).folder(), folder.path().join("手元"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn places_on_the_same_disk_are_told() {
+        let folder = TestFolder::new();
+        let (place, chosen) = two_places(&folder);
+        // まだ無い手元の置き場も、作る場所で調べる。
+        assert!(place.with_chosen(None).is_on_disk_of(folder.path()));
+        assert!(!place.is_on_disk_of(folder.path()));
+        fs::create_dir(chosen).unwrap();
+        assert!(place.is_on_disk_of(&folder.path().join("無い")));
+        assert!(!place.is_on_disk_of(Path::new("/dev")));
     }
 }

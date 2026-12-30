@@ -1,7 +1,5 @@
 //! 設定の画面。左に項目、右にその中身を出す。
 
-use std::path::Path;
-
 use cartbox_core_api::{Button, Buttons};
 use cartbox_text::{Language, text};
 use eframe::egui::emath::TSTransform;
@@ -11,7 +9,7 @@ use eframe::egui::{
 };
 
 use crate::casing;
-use crate::colors::{FAINT, FLOOR, HIGHLIGHT, INK, TEXT};
+use crate::colors::{AMBER, FAINT, FLOOR, HIGHLIGHT, INK, TEXT};
 use crate::controls::{is_decided, is_newly_pressed};
 use crate::hints::{Cap, Hint};
 use crate::icons::Icon;
@@ -22,7 +20,7 @@ use crate::mapping::Mapping;
 use crate::scenery::draw_wall;
 use crate::screens::{Scene, Screens};
 use crate::volume::{self, Volume};
-use crate::widgets::{draw_elided, draw_text, draw_white_button, text_width};
+use crate::widgets::{draw_elided, draw_text, draw_warning, draw_white_button, text_width};
 
 /// 左の、項目を並べる所の幅。狭いウィンドウでは、狭いほうにする。
 const SIDE_WIDTH: [f32; 2] = [184.0, 206.0];
@@ -68,7 +66,7 @@ pub enum Section {
     Screen,
     Sound,
     Controller,
-    Folder,
+    Places,
     Log,
 }
 
@@ -78,7 +76,7 @@ const SECTIONS: [Section; 7] = [
     Section::Screen,
     Section::Sound,
     Section::Controller,
-    Section::Folder,
+    Section::Places,
     Section::Log,
 ];
 
@@ -90,7 +88,7 @@ impl Section {
             Self::Screen => text!("settings.screen"),
             Self::Sound => text!("settings.sound"),
             Self::Controller => text!("settings.controller"),
-            Self::Folder => text!("settings.folder"),
+            Self::Places => text!("settings.places"),
             Self::Log => text!("settings.log"),
         }
     }
@@ -102,7 +100,7 @@ impl Section {
             Self::Screen => Icon::Screen,
             Self::Sound => Icon::Sound,
             Self::Controller => Icon::Gamepad,
-            Self::Folder => Icon::Folder,
+            Self::Places => Icon::Folder,
             Self::Log => Icon::Log,
         }
     }
@@ -124,8 +122,12 @@ pub struct Options<'a> {
     /// 画面のコントローラーを出す。
     pub is_controller_shown: &'a mut bool,
     /// ゲームの置き場。選んでいなければ `None`。
-    pub folder: Option<&'a Path>,
-    /// 置き場を選ぶ画面を出せるか。
+    pub games: Option<String>,
+    /// バックアップの場所。
+    pub backups: String,
+    /// セーブとバックアップが、同じディスクにあるか。
+    pub is_same_disk: bool,
+    /// 場所を選ぶ画面を出せるか。
     pub can_choose_folder: bool,
     pub journal: &'a Journal,
     /// 遊んでいる間に、画面の下で使っている高さ。
@@ -144,7 +146,12 @@ pub enum Change {
     ToggleFullscreen,
     /// ゲームパッドの割り当てを変える。
     Assign,
-    ChooseFolder,
+    ChooseGames,
+    ChooseBackups,
+    /// ゲームの置き場を、OS の画面で開く。
+    OpenGames,
+    /// バックアップの場所を、OS の画面で開く。
+    OpenBackups,
     /// ログのファイルのあるフォルダを開く。
     OpenLogs,
 }
@@ -162,7 +169,8 @@ enum Row {
     Mute,
     Assign,
     Controller,
-    Folder,
+    Games,
+    Backups,
 }
 
 /// 設定の形と、いまの値。
@@ -174,9 +182,18 @@ enum Kind {
     Toggle(bool),
     /// 押すと、ほかの画面が開くか、何かが起きる。
     Action(&'static str),
-    /// 見せるだけ。
-    Text,
+    /// 場所。開くのと、変えられるなら変えるのとの、2つのボタンを出す。
+    Place {
+        name: String,
+        can_change: bool,
+    },
+    /// まだ選んでいない場所。見せるだけ。
+    NoPlace,
 }
+
+/// [`Kind::Place`] の、変えるボタンと開くボタンの番号。
+const CHANGE: usize = 0;
+const OPEN: usize = 1;
 
 impl Row {
     fn name(self) -> &'static str {
@@ -191,7 +208,8 @@ impl Row {
             Self::Mute => text!("settings.mute"),
             Self::Assign => text!("settings.assign"),
             Self::Controller => text!("settings.on_screen"),
-            Self::Folder => text!("settings.current_folder"),
+            Self::Games => text!("settings.games"),
+            Self::Backups => text!("settings.backups"),
         }
     }
 
@@ -233,12 +251,22 @@ impl Row {
             Self::Mute => Kind::Toggle(options.volume.is_muted()),
             Self::Assign => Kind::Action(text!("common.change")),
             Self::Controller => Kind::Toggle(*options.is_controller_shown),
-            // 遊んでいる途中に変えると、棚の並びまで変わってしまう。
-            Self::Folder if options.can_choose_folder && !options.is_playing => {
-                Kind::Action(text!("common.change"))
+            Self::Games | Self::Backups => {
+                let name = match (&options.games, self) {
+                    (None, _) => return Kind::NoPlace,
+                    (Some(games), Self::Games) => games.clone(),
+                    _ => options.backups.clone(),
+                };
+                // 遊んでいる途中に変えると、棚の並びまで変わってしまう。
+                let can_change = options.can_choose_folder && !options.is_playing;
+                Kind::Place { name, can_change }
             }
-            Self::Folder => Kind::Text,
         }
+    }
+
+    /// 場所を、OS の画面で開けるか。
+    fn can_open(self, options: &Options<'_>) -> bool {
+        matches!(self.kind(options), Kind::Place { .. })
     }
 
     /// `index` 番目の値にする。オンとオフの切り替えでは、0がオフ、1がオン。
@@ -254,7 +282,10 @@ impl Row {
             Self::Mute => options.volume.toggle_mute(),
             Self::Assign => return Some(Change::Assign),
             Self::Controller => *options.is_controller_shown = index == 1,
-            Self::Folder => return Some(Change::ChooseFolder),
+            Self::Games if index == OPEN => return Some(Change::OpenGames),
+            Self::Games => return Some(Change::ChooseGames),
+            Self::Backups if index == OPEN => return Some(Change::OpenBackups),
+            Self::Backups => return Some(Change::ChooseBackups),
         }
         None
     }
@@ -274,7 +305,7 @@ impl Row {
             Kind::Choices(names, index) => (index, names.len()),
             Kind::Colors(index) => (index, COLORS.len()),
             Kind::Toggle(is_on) => (usize::from(is_on), 2),
-            Kind::Action(_) | Kind::Text => return None,
+            Kind::Action(_) | Kind::Place { .. } | Kind::NoPlace => return None,
         };
         let next = if is_next {
             (index + 1).min(count.saturating_sub(1))
@@ -291,7 +322,14 @@ impl Row {
             Kind::Colors(index) => (index + 1) % COLORS.len(),
             Kind::Toggle(is_on) => usize::from(!is_on),
             Kind::Action(_) => 0,
-            Kind::Level(_) | Kind::Text => return None,
+            Kind::Place { can_change, .. } => {
+                if can_change {
+                    CHANGE
+                } else {
+                    OPEN
+                }
+            }
+            Kind::Level(_) | Kind::NoPlace => return None,
         };
         self.set(next, options)
     }
@@ -305,7 +343,7 @@ fn rows(section: Section, options: &Options<'_>) -> Vec<Row> {
         Section::Screen => &[Row::Size, Row::Casing, Row::Fullscreen],
         Section::Sound => &[Row::Volume, Row::Mute],
         Section::Controller => &[Row::Assign, Row::Controller],
-        Section::Folder => &[Row::Folder],
+        Section::Places => &[Row::Games, Row::Backups],
         // 一覧だけを出す。
         Section::Log => &[],
     };
@@ -396,6 +434,8 @@ impl Preferences {
             row.step(false, options)
         } else if pressed.is_pressed(Button::Right) {
             row.step(true, options)
+        } else if pressed.is_pressed(Button::West) && row.can_open(options) {
+            row.set(OPEN, options)
         } else if is_chosen {
             row.choose(options)
         } else {
@@ -420,8 +460,7 @@ impl Preferences {
         painter.rect_filled(layout.footer, 0.0, FLOOR);
         let rows = rows(self.section, options);
         let selected = rows.get(self.selected).map(|row| row.kind(options));
-        let is_action = matches!(selected, Some(Kind::Action(_)));
-        let is_closed = show_hints(ui, layout.footer, gamepad, is_action);
+        let is_closed = show_hints(ui, layout.footer, gamepad, selected);
 
         self.draw_sections(ui, layout.side, options);
         draw_heading(painter, layout.main.left_top(), self.section.name(), 19.0);
@@ -453,6 +492,10 @@ impl Preferences {
             if let Some(chosen) = chosen {
                 change = change.or(row.set(chosen, options));
             }
+        }
+        if self.section == Section::Places && options.is_same_disk {
+            let top = top + ROW_STEP * 2.0 + 6.0;
+            draw_same_disk(painter, layout.main.with_min_y(top));
         }
         change
     }
@@ -554,9 +597,15 @@ fn draw_heading(painter: &Painter, corner: Pos2, text: &str, size: f32) {
 }
 
 /// 操作の案内を出す。「もどる」が押されたら `true`。
-fn show_hints(ui: &Ui, area: Rect, gamepad: Option<&Mapping>, is_action: bool) -> bool {
+fn show_hints(ui: &Ui, area: Rect, gamepad: Option<&Mapping>, selected: Option<Kind>) -> bool {
     let painter = ui.painter();
     let cap = |button, key| Cap::of(button, key, gamepad);
+    let is_empty = matches!(selected, Some(Kind::NoPlace));
+    let (is_action, can_open) = match selected {
+        Some(Kind::Action(_)) => (true, false),
+        Some(Kind::Place { can_change, .. }) => (can_change, true),
+        _ => (false, false),
+    };
     let mut hints = vec![(
         vec![cap(Button::L1, "A"), cap(Button::R1, "S")],
         text!("hint.sections"),
@@ -566,13 +615,21 @@ fn show_hints(ui: &Ui, area: Rect, gamepad: Option<&Mapping>, is_action: bool) -
         Some(_) => hints.push((vec![Cap::Pad(Button::Up)], text!("hint.choose_change"))),
         None => {
             hints.push((["↑", "↓"].map(Cap::Key).to_vec(), text!("hint.choose")));
-            if !is_action {
+            if !is_action && !can_open && !is_empty {
                 hints.push((["←", "→"].map(Cap::Key).to_vec(), text!("common.change")));
             }
         }
     }
     if is_action {
-        hints.push((vec![cap(Button::East, "X")], text!("hint.decide")));
+        let text = if can_open {
+            text!("common.change")
+        } else {
+            text!("hint.decide")
+        };
+        hints.push((vec![cap(Button::East, "X")], text));
+    }
+    if can_open {
+        hints.push((vec![cap(Button::West, "D")], text!("settings.open")));
     }
     let mut left = area.left_center() + vec2(26.0, 0.0);
     for (caps, text) in hints {
@@ -671,17 +728,12 @@ fn show_row(
             response.clicked().then_some(usize::from(!is_on))
         }
         Kind::Action(name) => {
-            let mut room = room;
-            if row == Row::Folder {
-                room.max.x -= text_width(painter, name, 13.0) + 2.0 * CHIP_PADDING + 12.0;
-                draw_folder(painter, room, options.folder);
-                room.max.x = place.right() - ROW_PADDING;
-            }
             draw_action(painter, room, name, response.hovered());
             response.clicked().then_some(0)
         }
-        Kind::Text => {
-            draw_folder(painter, room, options.folder);
+        Kind::Place { name, can_change } => show_place(ui, id, room, &name, can_change),
+        Kind::NoPlace => {
+            draw_place(painter, room, text!("settings.no_folder"));
             None
         }
     };
@@ -826,11 +878,71 @@ fn draw_action(painter: &Painter, room: Rect, name: &str, is_hovered: bool) {
     draw_text(painter, place.center(), name, 13.0, INK);
 }
 
-fn draw_folder(painter: &Painter, room: Rect, folder: Option<&Path>) {
-    let text = folder.map_or(text!("settings.no_folder").into(), Path::to_string_lossy);
-    let right = room.right_center();
+/// 場所の名前と、それを開くボタンと、変えるボタン。押されたボタンの番号を返す。
+fn show_place(
+    ui: &Ui,
+    id: egui::Id,
+    mut room: Rect,
+    name: &str,
+    can_change: bool,
+) -> Option<usize> {
+    let painter = ui.painter();
+    let mut clicked = None;
+    let change = can_change.then_some((CHANGE, text!("common.change")));
+    for (index, text) in change.into_iter().chain([(OPEN, text!("settings.open"))]) {
+        let width = text_width(painter, text, 13.0) + 2.0 * CHIP_PADDING;
+        let button = right_side(room, vec2(width, CHIP_HEIGHT));
+        let response = ui.interact(button, id.with(index), Sense::CLICK);
+        let ink = if index == CHANGE {
+            draw_white_button(painter, button, response.hovered());
+            INK
+        } else {
+            let light = if response.hovered() { 0.8 } else { 0.4 };
+            let edge = Stroke::new(1.3, TEXT.gamma_multiply(light));
+            painter.rect_stroke(button, CHIP_HEIGHT / 2.0, edge, StrokeKind::Inside);
+            TEXT
+        };
+        draw_text(painter, button.center(), text, 13.0, ink);
+        if response.clicked() {
+            clicked = Some(index);
+        }
+        room.max.x = button.left() - 8.0;
+    }
+    room.max.x -= 4.0;
+    draw_place(painter, room, name);
+    clicked
+}
+
+fn draw_place(painter: &Painter, room: Rect, name: &str) {
     let width = room.width().max(0.0);
-    draw_elided(painter, right, &text, 13.0, FAINT, width, Align::RIGHT);
+    let right = room.right_center();
+    draw_elided(painter, right, name, 13.0, FAINT, width, Align::RIGHT);
+}
+
+/// セーブとバックアップが同じディスクにあることの注意を、`area` の上に出す。
+fn draw_same_disk(painter: &Painter, area: Rect) {
+    const LEFT: f32 = 50.0;
+    const PADDING: f32 = 13.0;
+    let width = area.width() - LEFT - ROW_PADDING;
+    let lines = [
+        (text!("settings.same_disk"), 13.5, TEXT),
+        (text!("settings.same_disk_note"), 13.0, FAINT),
+    ];
+    let lines = lines.map(|(text, size, ink)| {
+        let font = FontId::proportional(size);
+        (painter.layout(text.to_owned(), font, ink, width), ink)
+    });
+    let height: f32 = lines.iter().map(|(line, _)| line.size().y).sum();
+    let size = vec2(area.width(), height + 2.0 * PADDING + 4.0);
+    let place = Rect::from_min_size(area.min, size);
+    painter.rect_filled(place, CORNER, AMBER.gamma_multiply(0.13));
+    draw_warning(painter, place.left_center() + vec2(26.0, 0.0), 9.0);
+    let mut corner = place.min + vec2(LEFT, PADDING);
+    for (line, ink) in lines {
+        let height = line.size().y;
+        painter.galley(corner, line, ink);
+        corner.y += height + 4.0;
+    }
 }
 
 #[cfg(test)]
@@ -893,7 +1005,9 @@ mod tests {
                     is_fullscreen: false,
                     volume: &mut self.volume,
                     is_controller_shown: &mut self.is_controller_shown,
-                    folder: Some(Path::new("/ゲーム")),
+                    games: Some("/ゲーム".to_owned()),
+                    backups: "/外付け".to_owned(),
+                    is_same_disk: true,
                     can_choose_folder: true,
                     journal: &self.journal,
                     below: 0.0,
@@ -946,7 +1060,7 @@ mod tests {
                 vec![
                     Section::Sound,
                     Section::Controller,
-                    Section::Folder,
+                    Section::Places,
                     Section::Log,
                     Section::Game,
                     Section::General,
@@ -958,7 +1072,7 @@ mod tests {
                 vec![
                     Section::Sound,
                     Section::Controller,
-                    Section::Folder,
+                    Section::Places,
                     Section::Log,
                     Section::General,
                     Section::Screen,
@@ -1067,14 +1181,32 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_is_changed_only_on_the_shelf() {
-        for (is_playing, expected) in [(true, None), (false, Some(Change::ChooseFolder))] {
+    fn the_places_are_changed_only_on_the_shelf() {
+        for (is_playing, expected) in [
+            (true, [Change::OpenGames, Change::OpenBackups]),
+            (false, [Change::ChooseGames, Change::ChooseBackups]),
+        ] {
             let mut screen = Screen::new();
             screen.is_playing = is_playing;
-            screen.open(Section::Folder);
-            assert_eq!(screen.click(screen.right_of(0)), expected);
-            assert_eq!(screen.press(&[Button::East]), expected);
+            screen.open(Section::Places);
+            for (index, expected) in expected.into_iter().enumerate() {
+                assert_eq!(screen.click(screen.right_of(index)), Some(expected));
+                assert_eq!(screen.press(&[Button::East]), Some(expected));
+            }
         }
+    }
+
+    #[test]
+    fn the_places_can_be_opened() {
+        let mut screen = Screen::new();
+        screen.is_playing = false;
+        screen.open(Section::Places);
+        assert_eq!(screen.press(&[Button::West]), Some(Change::OpenGames));
+        screen.press(&[Button::Down]);
+        assert_eq!(screen.press(&[Button::West]), Some(Change::OpenBackups));
+        // ほかの項目では、何も起きない。
+        screen.open(Section::Sound);
+        assert_eq!(screen.press(&[Button::West]), None);
     }
 
     #[test]

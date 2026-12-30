@@ -35,24 +35,32 @@ pub struct Keeper {
     /// 最後にもう1回写して終わるよう、頼む先。
     last: Sender<()>,
     is_stopped: Arc<AtomicBool>,
+    is_same_disk: Arc<AtomicBool>,
 }
 
 impl Keeper {
-    pub fn start(place: BackupPlace) -> Self {
+    /// `saves` は、全機種のセーブのフォルダ。
+    pub fn start(place: BackupPlace, saves: PathBuf) -> Self {
         let (sender, news) = channel();
         let (last, orders) = channel();
         let is_stopped = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&is_stopped);
+        let is_same_disk = Arc::new(AtomicBool::new(false));
+        let same_disk = Arc::clone(&is_same_disk);
         thread::spawn(move || {
             let is_stopped = || stopped.load(Ordering::Relaxed);
             let mut watch = Watch::new(place);
+            let check_disk = |place: &BackupPlace| {
+                same_disk.store(place.is_on_disk_of(&saves), Ordering::Relaxed);
+            };
+            check_disk(&watch.place);
             while watch
                 .look(&is_stopped)
                 .into_iter()
                 .all(|news| sender.send(news).is_ok())
             {
                 match orders.recv_timeout(INTERVAL) {
-                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Timeout) => check_disk(&watch.place),
                     Err(RecvTimeoutError::Disconnected) => return,
                     Ok(()) => {
                         // 失敗しても、手元に残っているので、次に起動したときに写る。
@@ -66,7 +74,13 @@ impl Keeper {
             news,
             last,
             is_stopped,
+            is_same_disk,
         }
+    }
+
+    /// セーブとバックアップが、同じディスクにあるか。見つからない間は `false`。
+    pub fn is_same_disk(&self) -> bool {
+        self.is_same_disk.load(Ordering::Relaxed)
     }
 
     pub fn news(&self) -> Option<News> {
@@ -307,7 +321,7 @@ mod tests {
     #[test]
     fn it_works_on_its_own() {
         let folder = TestFolder::new();
-        let keeper = Keeper::start(place(&folder));
+        let keeper = Keeper::start(place(&folder), folder.path().to_owned());
         assert_eq!(wait_for(|| keeper.news()), News::Lost);
         fs::create_dir(folder.path().join("外付け")).unwrap();
         assert_eq!(wait_for(|| keeper.news()), News::Sent);
@@ -327,7 +341,7 @@ mod tests {
         let stuck = folder.path().join(SENT).join("2026-01-01_120000.sav");
         fs::create_dir_all(stuck.parent().unwrap()).unwrap();
         cartbox_test_support::make_pipe(&stuck);
-        Keeper::start(place(&folder)).finish(Duration::from_millis(10));
+        Keeper::start(place(&folder), folder.path().to_owned()).finish(Duration::from_millis(10));
         assert!(folder.path().join(WAITING).exists());
     }
 }

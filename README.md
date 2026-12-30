@@ -45,7 +45,7 @@ The BIOSes are my own, written from publicly available specifications. No origin
 Install [Rust](https://rustup.rs), then double-click `build-app.command`.
 It builds `cartbox.app` and puts it in your Applications folder.
 
-On first launch, choose the folder that holds your games.
+On first launch, pick your language and where to keep your games.
 
 ## Controls
 
@@ -71,7 +71,7 @@ Saves are plain `.sav` files, kept in `~/Library/Application Support/cartbox/sav
 To carry on from a save you dumped, put it next to its game before you first play it. cartbox copies it in and never changes the original.
 Give it the game's name: `<game>.sav`, or `<game>.memcard1.sav` for PlayStation.
 
-Every time your save changes, a dated copy goes into a `cartbox-backups` folder where your games are.
+Every time your save changes, a dated copy goes into a `cartbox-backups` folder where your games are. You can pick another place in Settings.
 If that disk isn't connected, backups wait on your computer and are copied over once it is.
 
 ## Development

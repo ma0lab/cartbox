@@ -41,6 +41,7 @@ mod screens;
 mod session;
 mod sets;
 mod settings;
+mod setup;
 mod shelf;
 mod shell;
 mod slides;
@@ -75,6 +76,7 @@ use screens::{Scene, Screens, Shown};
 use session::Session;
 use sets::GameFiles;
 use settings::Settings;
+use setup::Setup;
 use shelf::{Request, Shelf};
 use tool::Added;
 use trim::Trim;
@@ -179,6 +181,8 @@ struct App {
     assign: Option<Assign>,
     /// ラベルにする範囲を選ぶ画面。出している間は、ゲームを止める。
     trim: Option<Trim>,
+    /// 初めて開いたときの画面。ゲームの置き場を選ぶまで、棚の代わりに出す。
+    setup: Option<Setup>,
     /// 設定の画面。出している間は、ゲームを止める。
     preferences: Option<Preferences>,
     /// 遊んでいる途中のメニュー。出している間は、ゲームを止める。
@@ -206,6 +210,12 @@ struct App {
     keeper: Option<Keeper>,
     /// バックアップを、選んだ場所に写せないことを知らせる文。写せるようになったら `None`。
     backup_trouble: Option<String>,
+    /// 前に画面を更新したときに、手前にあったか。
+    was_focused: bool,
+    /// ゲームの置き場を OS の画面で開いた。ほかのアプリから戻るたびに、棚を読み直す。
+    is_adding_games: bool,
+    /// 棚を出すときに、置き場を読み直す。
+    needs_reload: bool,
     /// カセットのラベルの置き場。
     labels: Option<PathBuf>,
     /// 設定のファイル。
@@ -258,6 +268,10 @@ impl App {
         if let Some(language) = app.settings.language {
             set_language(language);
         }
+        // 選ぶ画面を出せない OS では、棚で、ゲームの置き場をドラッグしてもらう。
+        if picker::IS_AVAILABLE && app.data.is_some() && app.settings.games.is_none() {
+            app.setup = Some(Setup::new());
+        }
         app.logged_settings = app.settings.clone();
         app.logged_volume = (app.volume.shown_level(), app.volume.is_muted());
         app.shelf.set_view(app.settings.shelf.clone());
@@ -267,28 +281,33 @@ impl App {
 
     /// セーブとバックアップの置き場を、設定に合わせる。
     fn set_places(&mut self) {
-        let chosen = self
-            .settings
-            .backups
-            .as_ref()
-            .or(self.settings.games.as_ref());
-        let chosen = chosen.cloned();
+        let chosen = self.settings.backups.as_ref();
+        let chosen = chosen.or(self.settings.games.as_ref()).cloned();
         self.places = self.data.as_ref().map(|data| Places {
             saves: folders::saves(data),
             backups: match &self.places {
                 Some(places) => places.backups.with_chosen(chosen),
                 None => BackupPlace::new(data.join("backups"), chosen),
             },
+            earlier_roots: self.settings.earlier_games.clone(),
         });
+        let is_inside = self.are_games_inside();
+        self.shelf.set_places(self.places.clone(), is_inside);
         if self.keeper.is_some() {
             self.start_keeper();
         }
     }
 
+    /// ゲームの置き場が、このアプリのデータの中か。
+    fn are_games_inside(&self) -> bool {
+        let inside = self.data.as_deref().map(folders::games);
+        inside.is_some() && inside == self.settings.games
+    }
+
     /// バックアップの場所を、見張り始める。
     fn start_keeper(&mut self) {
-        let place = self.places.as_ref().map(|places| places.backups.clone());
-        self.keeper = place.map(Keeper::start);
+        let places = self.places.clone();
+        self.keeper = places.map(|places| Keeper::start(places.backups, places.saves));
         self.backup_trouble = None;
     }
 
@@ -405,7 +424,15 @@ impl App {
 
     /// カセットの置き場を変えて、覚えておく。
     fn choose_folder(&mut self, folder: PathBuf) {
-        self.settings.games = Some(folder);
+        // 言語を決める前に、フォルダをドラッグしたとき。見せていた言語にする。
+        if self.setup.take().is_some() && self.settings.language.is_none() {
+            self.settings.language = Some(language());
+        }
+        self.settings.set_games(folder);
+        // 別々に選んだ場所が、同じになったとき。
+        if self.settings.backups == self.settings.games {
+            self.settings.backups = None;
+        }
         self.set_places();
         self.error = None;
         if let Err(error) = self.shelf.close_screens() {
@@ -619,6 +646,10 @@ impl App {
         context: &egui::Context,
         exchange: impl FnOnce(&mut Self, &egui::Context) -> Buttons,
     ) {
+        if self.setup.is_some() && self.session.is_none() {
+            self.show_setup(context);
+            return;
+        }
         // 文字を書いている間は、操作のキーとして使わない。
         if self.assign.is_none() && self.trim.is_none() && !context.wants_keyboard_input() {
             self.handle_keys(context);
@@ -761,6 +792,7 @@ impl App {
         let below = self.controller_height();
         let is_focused = context.input(|input| input.focused);
         let pressed = self.read_pressed(context);
+        let (games, backups) = self.place_names();
         let Some(preferences) = &mut self.preferences else {
             return;
         };
@@ -779,7 +811,9 @@ impl App {
             is_fullscreen: self.was_fullscreen,
             volume: &mut self.volume,
             is_controller_shown: &mut is_controller_shown,
-            folder: self.settings.games.as_deref(),
+            is_same_disk: games.is_some() && self.keeper.as_ref().is_some_and(Keeper::is_same_disk),
+            games,
+            backups,
             can_choose_folder: picker::IS_AVAILABLE,
             journal: &self.journal,
             below,
@@ -807,11 +841,30 @@ impl App {
             }
             Some(preferences::Change::ToggleFullscreen) => self.toggle_fullscreen(context),
             Some(preferences::Change::Assign) => self.open_assign(),
-            Some(preferences::Change::ChooseFolder) => self.pick_folder(),
+            Some(preferences::Change::ChooseGames) => self.pick_folder(),
+            Some(preferences::Change::ChooseBackups) => self.pick_backups(),
+            Some(preferences::Change::OpenGames) => self.open_games(),
+            Some(preferences::Change::OpenBackups) => {
+                let folder = self.places.as_ref().map(|places| places.backups.folder());
+                self.open_folder(folder);
+            }
             Some(preferences::Change::OpenLogs) => self.open_logs(),
             None => {}
         }
         context.request_repaint_after(shelf_interval(is_focused));
+    }
+
+    /// ゲームの置き場と、バックアップの場所の、設定の画面での名前。
+    fn place_names(&self) -> (Option<String>, String) {
+        let show = |folder: &PathBuf| folder.display().to_string();
+        let games = if self.are_games_inside() {
+            Some(text!("setup.inside").to_owned())
+        } else {
+            self.settings.games.as_ref().map(show)
+        };
+        let backups = self.settings.backups.as_ref().map(show);
+        let backups = backups.unwrap_or_else(|| text!("settings.with_games").to_owned());
+        (games, backups)
     }
 
     /// 言語を変え、次に起動したときのために覚える。
@@ -829,12 +882,130 @@ impl App {
 
     /// ログのファイルのあるフォルダを、OS の画面で開く。
     fn open_logs(&mut self) {
-        let Some(folder) = self.journal.folder() else {
+        self.open_folder(self.journal.folder());
+    }
+
+    /// ゲームの置き場を、OS の画面で開く。
+    fn open_games(&mut self) {
+        self.is_adding_games = true;
+        self.open_folder(self.settings.games.clone());
+    }
+
+    /// `folder` を、OS の画面で開く。
+    fn open_folder(&mut self, folder: Option<PathBuf>) {
+        let Some(folder) = folder else {
             return;
         };
-        if let Err(error) = picker::reveal(&folder) {
+        // データの中のフォルダは、まだ作っていないことがある。
+        let data = self.data.as_deref();
+        let opened = if data.is_some_and(|data| folder.starts_with(data)) {
+            std::fs::create_dir_all(&folder).and_then(|()| picker::reveal(&folder))
+        } else {
+            picker::reveal(&folder)
+        };
+        if let Err(error) = opened {
             self.report(text!("settings.folder_not_opened", error = error));
         }
+    }
+
+    /// バックアップの場所を選ぶ画面を出し、選ばれたら変える。
+    fn pick_backups(&mut self) {
+        let folder = picker::pick_backups();
+        self.held = None;
+        if let Some(folder) = folder {
+            self.choose_backups(folder);
+        }
+    }
+
+    /// バックアップの場所を変えて、覚えておく。ゲームの置き場を選んだら、いつもゲームと同じ場所にする。
+    fn choose_backups(&mut self, folder: PathBuf) {
+        self.settings.backups = Some(folder);
+        if self.settings.backups == self.settings.games {
+            self.settings.backups = None;
+        }
+        self.error = None;
+        self.set_places();
+        self.save_settings();
+    }
+
+    /// 初めて開いたときの画面を出し、選ばれたことをする。
+    fn show_setup(&mut self, context: &egui::Context) {
+        let is_focused = context.input(|input| input.focused);
+        let pressed = self.read_pressed(context);
+        let gamepad = self.controls.as_ref().and_then(Controls::gamepad);
+        let gamepad = gamepad.map(|_| &self.settings.gamepad);
+        let Some(setup) = &mut self.setup else {
+            return;
+        };
+        match setup.show(context, pressed, gamepad) {
+            Some(setup::Change::ShowLanguage(language)) => set_language(language),
+            Some(setup::Change::ChooseLanguage(language)) => {
+                self.choose_language(language);
+                self.save_settings();
+            }
+            Some(setup::Change::GamesInside) => {
+                let folder = self.data.as_deref().map(folders::games);
+                if let Some(folder) = folder {
+                    match std::fs::create_dir_all(&folder) {
+                        Ok(()) => self.set_up_games(folder),
+                        Err(error) => self.report(text!("shelf.unreadable", error = error)),
+                    }
+                }
+            }
+            Some(setup::Change::PickGames) => {
+                let folder = picker::pick_folder();
+                self.held = None;
+                if let Some(folder) = folder {
+                    self.set_up_games(folder);
+                }
+            }
+            Some(setup::Change::PickBackups) => {
+                let folder = picker::pick_backups();
+                self.held = None;
+                if let Some(folder) = folder {
+                    self.set_up_backups(folder);
+                }
+            }
+            Some(setup::Change::KeepBackups) => self.finish_setup(None),
+            None => {}
+        }
+        context.request_repaint_after(shelf_interval(is_focused));
+    }
+
+    /// 選ばれたゲームの置き場にする。セーブと同じディスクなら、先に、バックアップの場所を確かめる。
+    fn set_up_games(&mut self, folder: PathBuf) {
+        let is_same_disk = self.is_on_disk_of_saves(&folder);
+        match &mut self.setup {
+            Some(setup) if is_same_disk => setup.ask_backups(folder),
+            _ => self.choose_folder(folder),
+        }
+    }
+
+    /// 選ばれたバックアップの場所にする。それもセーブと同じディスクなら、選び直してもらう。
+    fn set_up_backups(&mut self, folder: PathBuf) {
+        if self.is_on_disk_of_saves(&folder) {
+            self.notice = Some((text!("setup.same_disk"), Instant::now()));
+        } else {
+            self.finish_setup(Some(folder));
+        }
+    }
+
+    /// `folder` が、セーブと同じディスクにあるか。
+    fn is_on_disk_of_saves(&self, folder: &Path) -> bool {
+        self.places.as_ref().is_some_and(|places| {
+            let backups = places.backups.with_chosen(Some(folder.to_owned()));
+            backups.is_on_disk_of(&places.saves)
+        })
+    }
+
+    /// 確かめていたゲームの置き場にし、`backups` を選んでいれば、バックアップをそこに残す。
+    fn finish_setup(&mut self, backups: Option<PathBuf>) {
+        let games = self.setup.as_ref().and_then(Setup::games);
+        let Some(games) = games.map(Path::to_owned) else {
+            return;
+        };
+        self.settings.backups = backups;
+        self.choose_folder(games);
     }
 
     /// カセットの置き場を選ぶ画面を出し、選ばれたら変える。
@@ -984,6 +1155,12 @@ impl App {
     fn show_shelf(&mut self, context: &egui::Context) {
         self.retry_shelf();
         let is_focused = context.input(|input| input.focused);
+        // 電源を入れたあとに読み直すと、始まるはずのゲームが始まらない。
+        // 見た目を変えている間に読み直すと、書きかけの名前が消える。
+        if self.needs_reload && !self.shelf.is_on() && !self.shelf.is_customizing() {
+            self.needs_reload = false;
+            self.load_shelf();
+        }
         let pressed = self.read_pressed(context);
         let request = self.shelf.show(context, pressed);
         if *self.shelf.view() != self.settings.shelf {
@@ -993,6 +1170,7 @@ impl App {
         match request {
             Some(Request::Open(path)) => self.open(&path),
             Some(Request::ChooseFolder) => self.pick_folder(),
+            Some(Request::OpenFolder) => self.open_games(),
             Some(Request::ChoosePicture) => {
                 let picture = picker::pick_picture();
                 self.held = None;
@@ -1319,7 +1497,12 @@ impl eframe::App for App {
             file.path.clone()
         });
         if let Some(path) = dropped {
-            if path.is_dir() && self.session.is_none() {
+            let is_asking = self.setup.as_ref().is_some_and(|one| one.games().is_some());
+            if path.is_dir() && self.session.is_none() && is_asking {
+                self.set_up_backups(path);
+            } else if path.is_dir() && self.session.is_none() && self.setup.is_some() {
+                self.set_up_games(path);
+            } else if path.is_dir() && self.session.is_none() {
                 self.choose_folder(path);
             } else if self.session.is_none()
                 && self.shelf.is_customizing()
@@ -1330,6 +1513,12 @@ impl eframe::App for App {
                 self.open(&path);
             }
         }
+        // ほかのアプリで、ゲームを入れて戻ってきたとき。
+        let is_focused = context.input(|input| input.focused);
+        if is_focused && !self.was_focused {
+            self.needs_reload |= self.is_adding_games || self.shelf.is_empty();
+        }
+        self.was_focused = is_focused;
         self.tell_backups();
         self.save_before_close(context);
         self.follow_fullscreen(context);
@@ -1608,6 +1797,8 @@ mod tests {
     fn app_with_shelf(files: &Files) -> App {
         let mut app = App::new(Some(files.path("data")));
         app.controls = Some(Controls::keyboard_only());
+        // 前から使っている人には、最初の画面は出ない。
+        app.setup = None;
         app.choose_folder(files.0.path().to_owned());
         assert!(app.error.is_none());
         app
@@ -1718,6 +1909,183 @@ mod tests {
         app.notice = Some((text!("backup.sent"), Instant::now()));
         update_app(&mut app, &context, RawInput::default());
         assert!(app.session.is_none() && is_shown());
+    }
+
+    /// 初めて開いたときの画面の、出しているもの。
+    fn first_run(files: &Files) -> App {
+        let app = App::new(Some(files.path("data")));
+        assert_eq!(app.setup.is_some(), picker::IS_AVAILABLE);
+        app
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn games_can_be_kept_on_this_computer() {
+        let files = Files::new();
+        let mut app = first_run(&files);
+        let context = egui::Context::default();
+        app.controls = Some(Controls::keyboard_only());
+        update(&mut app, &context, &[]);
+        // 棚で使うキーは、まだ使えない。
+        update(&mut app, &context, &[key(Key::C, true)]);
+        assert!(app.assign.is_none() && app.preferences.is_none());
+        let press = |app: &mut App, pressed| {
+            for is_down in [true, false] {
+                update(app, &context, &[key(pressed, is_down)]);
+            }
+        };
+        press(&mut app, Key::X);
+        assert_eq!(app.settings.language, Some(language()));
+        press(&mut app, Key::X);
+        // セーブと同じディスクなので、決める前に確かめる。
+        assert!(app.setup.as_ref().unwrap().games().is_some());
+        assert_eq!(app.settings.games, None);
+        press(&mut app, Key::ArrowDown);
+        press(&mut app, Key::X);
+        assert!(app.setup.is_none());
+        let games = files.path("data/games");
+        assert_eq!(app.settings.games.as_ref(), Some(&games));
+        assert!(games.is_dir() && app.are_games_inside());
+        assert_eq!(app.place_names().0.as_deref(), Some("On this Mac"));
+
+        // 入れたゲームは、戻ってきたときに並ぶ。
+        update(&mut app, &context, &[]);
+        assert!(app.shelf.is_empty());
+        fs::copy(files.path("a.gb"), games.join("a.gb")).unwrap();
+        let leave_and_return = |app: &mut App| {
+            for focused in [false, true] {
+                let raw = RawInput {
+                    focused,
+                    ..Default::default()
+                };
+                update_app(app, &context, raw);
+            }
+        };
+        // 設定の画面を出したまま戻ってきても、同じ。
+        app.open_preferences(Section::Places);
+        leave_and_return(&mut app);
+        assert!(app.shelf.is_empty());
+        app.close_preferences();
+        update(&mut app, &context, &[]);
+        assert!(!app.shelf.is_empty());
+
+        // 置き場を開いたあとは、もう並んでいても、足したものが並ぶ。
+        fs::rename(games.join("a.gb"), games.join("b.gb")).unwrap();
+        leave_and_return(&mut app);
+        assert!(!app.shelf.select(&added(&games.join("b.gb"))));
+        app.is_adding_games = true;
+        leave_and_return(&mut app);
+        assert!(app.shelf.select(&added(&games.join("b.gb"))));
+        fs::rename(games.join("b.gb"), games.join("a.gb")).unwrap();
+
+        // バックアップも、同じ場所に残す。
+        app.open(&games.join("a.gb"));
+        app.session.as_ref().unwrap().game().run_frame();
+        app.session.as_ref().unwrap().flush().unwrap();
+        app.start_keeper();
+        app.keeper.take().unwrap().finish(Duration::from_secs(60));
+        assert!(games.join("cartbox-backups/gb").is_dir());
+
+        // 次からは、もう出さない。
+        assert!(App::new(Some(files.path("data"))).setup.is_none());
+    }
+
+    fn added(game: &Path) -> Added {
+        Added {
+            game: game.to_owned(),
+            note: String::new(),
+        }
+    }
+
+    /// 最初の画面へフォルダをドラッグしたときも、選んだのと同じ。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn folders_can_be_dropped_on_the_first_screens() {
+        let files = Files::new();
+        let mut app = first_run(&files);
+        let context = egui::Context::default();
+        let games = files.0.path().to_owned();
+        drop_file(&mut app, &context, games.clone());
+        let asked = |app: &App| {
+            app.setup
+                .as_ref()
+                .and_then(Setup::games)
+                .map(Path::to_owned)
+        };
+        assert_eq!(asked(&app), Some(games.clone()));
+        // 同じディスクの場所では、まだ決めない。
+        fs::create_dir(files.path("別")).unwrap();
+        drop_file(&mut app, &context, files.path("別"));
+        assert_eq!(asked(&app), Some(games.clone()));
+        assert!(app.notice.is_some());
+        drop_file(&mut app, &context, "/dev".into());
+        assert!(app.setup.is_none());
+        assert_eq!(app.settings.games, Some(games));
+        assert_eq!(app.settings.backups, Some("/dev".into()));
+        // 言語を決める前でも、見せていた言語を覚える。
+        assert_eq!(app.settings.language, Some(language()));
+    }
+
+    /// ゲームを渡して起動したときは、やめたあとに、最初の画面を出す。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_first_screens_wait_for_the_game() {
+        let files = Files::new();
+        let mut app = first_run(&files);
+        let context = egui::Context::default();
+        app.controls = Some(Controls::keyboard_only());
+        app.open(&files.path("a.gb"));
+        let is_setup_shown = |app: &mut App| {
+            update(app, &context, &[]);
+            app.setup.is_some() && app.session.is_none()
+        };
+        assert!(!is_setup_shown(&mut app));
+        leave(&mut app);
+        assert!(is_setup_shown(&mut app));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn backups_can_be_kept_elsewhere() {
+        let files = Files::new();
+        let mut app = first_run(&files);
+        let games = files.0.path().to_owned();
+        app.set_up_games(games.clone());
+        let backups = files.path("外付け");
+        fs::create_dir(&backups).unwrap();
+        app.finish_setup(Some(backups.clone()));
+        assert!(app.setup.is_none());
+        assert_eq!(app.settings.games.as_ref(), Some(&games));
+        assert_eq!(app.settings.backups.as_ref(), Some(&backups));
+        let saved = Settings::load(&files.path("data/settings.json"));
+        assert_eq!(saved.backups, Some(backups.clone()));
+        let chosen = |app: &App| {
+            let places = app.places.as_ref().unwrap();
+            places.backups.chosen().map(Path::to_owned)
+        };
+        assert_eq!(chosen(&app), Some(backups));
+
+        // ゲームの置き場を選ぶと、いつもゲームと同じ場所にする。
+        app.choose_backups(games.clone());
+        assert_eq!(app.settings.backups, None);
+        assert_eq!(chosen(&app), Some(games));
+        assert_eq!(app.place_names().1, "Same place as games");
+    }
+
+    /// 置き場を中のフォルダに選び直しても、続きから始まる。
+    #[test]
+    fn a_game_goes_on_after_another_folder_is_chosen() {
+        let files = Files::new();
+        fs::create_dir(files.path("roms")).unwrap();
+        fs::rename(files.path("a.gb"), files.path("roms/a.gb")).unwrap();
+        let mut app = app_with_shelf(&files);
+        app.open(&files.path("roms/a.gb"));
+        app.session.as_ref().unwrap().game().run_frame();
+        let before = save(&app);
+        leave(&mut app);
+        app.choose_folder(files.path("roms"));
+        app.open(&files.path("roms/a.gb"));
+        assert_eq!(save(&app), before);
     }
 
     #[test]

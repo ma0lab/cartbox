@@ -14,6 +14,8 @@ use crate::mapping::Mapping;
 
 /// 選んでいないときの、本体の色。棚の本体に合わせる。
 const CASING: &str = "black";
+/// 前に選んでいた置き場を、覚えておく数。
+const EARLIER_GAMES: usize = 10;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,6 +25,9 @@ pub struct Settings {
     pub language: Option<Language>,
     /// ゲームを入れているフォルダ。
     pub games: Option<PathBuf>,
+    /// 前に選んでいたゲームの置き場。新しいものが先。そこで遊んだゲームを、続きから始めるために使う。
+    #[serde(deserialize_with = "or_default")]
+    pub earlier_games: Vec<PathBuf>,
     /// バックアップを残す場所。選んでいなければ、ゲームと同じ場所。
     pub backups: Option<PathBuf>,
     /// 画面のコントローラーを出す。
@@ -55,6 +60,14 @@ impl Settings {
         chosen.or_else(|| looks::find_color(CASING)).unwrap_or(0)
     }
 
+    /// ゲームの置き場を変え、前のものを覚えておく。
+    pub fn set_games(&mut self, folder: PathBuf) {
+        let earlier = self.games.replace(folder.clone());
+        self.earlier_games.splice(0..0, earlier);
+        self.earlier_games.retain(|earlier| *earlier != folder);
+        self.earlier_games.truncate(EARLIER_GAMES);
+    }
+
     pub fn set_casing(&mut self, color: usize) {
         self.casing = Some(looks::COLORS[color].name.to_owned());
     }
@@ -72,6 +85,12 @@ impl Settings {
         if self.games != before.games {
             let folder = self.games.as_deref().unwrap_or(Path::new(""));
             changes.push(text!("log.folder_changed", folder = folder.display()));
+        }
+        if self.backups != before.backups {
+            changes.push(match &self.backups {
+                Some(folder) => text!("log.backups_changed", folder = folder.display()),
+                None => text!("log.backups_with_games").to_owned(),
+            });
         }
         if let Some(language) = self.language.filter(|_| self.language != before.language) {
             changes.push(text!("log.language_changed", name = language.name()));
@@ -124,6 +143,21 @@ mod tests {
     use cartbox_test_support::TestFolder;
 
     #[test]
+    fn earlier_game_folders_are_remembered() {
+        let mut settings = Settings::default();
+        for folder in ["/a", "/b", "/a", "/a"] {
+            settings.set_games(folder.into());
+        }
+        assert_eq!(settings.games, Some("/a".into()));
+        assert_eq!(settings.earlier_games, [PathBuf::from("/b")]);
+        for number in 0..20 {
+            settings.set_games(format!("/{number}").into());
+        }
+        assert_eq!(settings.earlier_games.len(), EARLIER_GAMES);
+        assert_eq!(settings.earlier_games[0], PathBuf::from("/18"));
+    }
+
+    #[test]
     fn broken_settings_are_replaced() {
         let folder = TestFolder::new();
         let path = folder.path().join("data/settings.json");
@@ -131,6 +165,7 @@ mod tests {
         let mut settings = Settings {
             language: Some(Language::Japanese),
             games: Some("/ゲーム".into()),
+            earlier_games: vec!["/前のゲーム".into()],
             backups: Some("/外付け".into()),
             is_controller_shown: true,
             casing: None,
@@ -149,7 +184,7 @@ mod tests {
         // 知らない項目は、読み飛ばす。
         fs::write(
             &path,
-            r#"{"language": "ja", "games": "/ゲーム", "backups": "/外付け", "is_controller_shown": true, "is_bare": true, "new": 1}"#,
+            r#"{"language": "ja", "games": "/ゲーム", "earlier_games": ["/前のゲーム"], "backups": "/外付け", "is_controller_shown": true, "is_bare": true, "new": 1}"#,
         )
         .unwrap();
         // 前の版のファイルには、割り当てと並べ方が無い。

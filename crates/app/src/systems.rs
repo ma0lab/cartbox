@@ -159,6 +159,7 @@ pub mod tests {
         Places {
             saves: folder.join("data/saves"),
             backups: BackupPlace::new(folder.join("data/backups"), None),
+            earlier_roots: Vec::new(),
         }
     }
 
