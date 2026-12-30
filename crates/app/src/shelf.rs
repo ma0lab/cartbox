@@ -13,12 +13,12 @@ use cartbox_text::{get, text};
 use eframe::egui::emath::{GuiRounding, TSTransform, ease_in_ease_out};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{
-    self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Pos2, Rect, Sense, Shadow,
-    Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
+    self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Painter, Pos2, Rect, Sense,
+    Shadow, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 
-use crate::browse::{self, Arrangement, Browse, Grid, Item, MARGIN, View};
-use crate::colors::{FAINT, FLOOR, HIGHLIGHT, INK, TEXT};
+use crate::browse::{self, Browse, Grid, Item, MARGIN, View};
+use crate::colors::{FAINT, FLOOR, INK, PANEL, TEXT};
 use crate::console::{self, Console};
 use crate::controls::{is_decided, is_newly_pressed, is_shortcut};
 use crate::customize::{Change, Customize, Discs};
@@ -36,42 +36,29 @@ use crate::slides::Slides;
 use crate::slot::{Slot, Step};
 use crate::tool::{Added, Event, Listed, Listing, Tool};
 use crate::trim::Trim;
-use crate::widgets::{WHOLE, draw_elided, draw_text, draw_white_button, elided, emblem};
+use crate::widgets::{
+    WHOLE, draw_elided, draw_text, draw_white_button, elided, emblem, text_width,
+};
 use crate::{board, covers, disc, labels, picker, scenery, shell, systems};
 
 /// カセットの1ミリを、何ポイントで描くか。
 pub const SCALE: f32 = 2.5;
-/// 「つづきから」の帯の高さと、その中の画面の上下の余白。
-const RECENT_HEIGHT: f32 = 150.0;
-const RECENT_MARGIN: f32 = 22.0;
-/// 「つづきから」の画面の、縦に対する横の長さ。これを超える絵は、端を切る。
-const RECENT_RATIOS: std::ops::RangeInclusive<f32> = 1.0..=1.6;
-const RESUME_SIZE: Vec2 = vec2(132.0, 38.0);
+/// 選んでいるゲームを大きく出す所の高さと、その中の画面の上下の余白。
+const FEATURED_HEIGHT: f32 = 176.0;
+const FEATURED_MARGIN: f32 = 24.0;
+/// 上に大きく出すものを、棚を動かしても残すために要る、棚の高さ。これより低ければ、棚と一緒に動かす。
+const FIXED_ROOM: f32 = 200.0;
+/// 大きく出す画面の、縦に対する横の長さ。これを超える絵は、端を切る。
+const FEATURED_RATIOS: std::ops::RangeInclusive<f32> = 1.0..=1.6;
+const PLAY_SIZE: Vec2 = vec2(132.0, 38.0);
 /// 1つも出ないときの文字を置く所の高さ。
 const REASON_HEIGHT: f32 = 160.0;
-/// 棚の行の左の端から、絵のまん中・文字までの長さ。
-const ROW_ICON_CENTER: f32 = 58.0;
-const ROW_TEXT_LEFT: f32 = 116.0;
-/// 棚の行に出す絵の、長い方の辺の長さ。
-const ROW_ICON_SIZE: f32 = 74.0;
 /// 棚に立てる絵の大きさの上限と、選んだときに浮き上がる高さ。
 const CARD_ICON_SIZE: Vec2 = vec2(106.0, 82.0);
 const CARD_LIFT: f32 = 8.0;
-/// 棚板に書く名前の、左右の余白。
-const PLATE_PADDING: f32 = 2.0;
-/// 足したばかりのときに名前の下に添える文字と、名前の、棚板のまん中からの上下のずれ。
-const PLATE_LINES: [f32; 2] = [-6.0, 10.0];
-/// 棚の行の2行の文字の、行のまん中からの、上下のずれ。
-const ROW_LINES: [f32; 2] = [-13.0, 16.0];
-/// 行の右の端から、日付の右の端・時計の絵までの長さ。
-const DATE_RIGHT: f32 = 24.0;
-const TIME_RIGHT: f32 = 270.0;
-/// これより狭い行には、日付を出さない。
-const WIDE_ROW: f32 = 600.0;
-/// 遊んだ時間の横の、時計の絵の半径。
-const CLOCK_RADIUS: f32 = 7.0;
-/// 時計の絵の左の端から、遊んだ時間の文字までの長さ。
-const CLOCK_WIDTH: f32 = 3.0 * CLOCK_RADIUS;
+/// マウスを乗せたカセットの名前を出す札の、高さと、文字の左右の余白。
+const NAME_HEIGHT: f32 = 24.0;
+const NAME_PADDING: f32 = 11.0;
 
 /// 差さっているカセットの、口から出ている高さ。
 pub const SHOWN: f32 = 48.0;
@@ -102,7 +89,7 @@ enum Reveal {
     Stay,
     /// 選んだカセットが見えるところまで、横にだけ動かす。
     Sideways,
-    /// 「つづきから」が見えるように一番上へ戻し、横は、選んだカセットに合わせる。
+    /// 一番上へ戻し、横は、選んだカセットに合わせる。
     Top,
     /// 選んだカセットが見えるところまで、縦にも横にも動かす。
     Selected,
@@ -141,7 +128,7 @@ pub struct Cartridge {
     screen: Option<PathBuf>,
     /// ラベルの絵と、そのうち出す範囲。
     label: Picture<(TextureHandle, Rect)>,
-    /// 「つづきから」に出す、最後に遊んだときの画面と、それをぼかしたもの。
+    /// 選んでいるときに大きく出す、最後に遊んだときの画面と、それをぼかしたもの。
     last_screen: Picture<[TextureHandle; 2]>,
 }
 
@@ -167,8 +154,8 @@ pub struct Shelf {
     sets: SetRecords,
     /// 並べ方。
     browse: Browse,
-    /// 前に出したカセットの番号と、並べ方。変わったら、選んでいるものが見えるようにする。
-    shown: (Vec<usize>, Arrangement),
+    /// 前に出したカセットの番号。変わったら、選んでいるものが見えるようにする。
+    shown: Vec<usize>,
     /// 詳しいことを出しているカセット。
     details: Option<Details>,
     /// 最後に遊んだときの画面の置き場。
@@ -450,7 +437,7 @@ impl Shelf {
     }
 
     /// `index` のカセットの、2枚目からのディスクを `others` にする。
-    /// 足したディスクは、棚の行から外し、外したディスクは、棚に並べる。
+    /// 足したディスクは、組にして1つにまとめ、外したディスクは、棚に並べる。
     fn set_discs(&mut self, index: usize, others: Vec<PathBuf>) -> Result<(), String> {
         let Cartridge { files, system, .. } = &self.cartridges[index];
         let (first, system) = (files.first().to_owned(), *system);
@@ -565,6 +552,10 @@ impl Shelf {
         let image = screen
             .map(|image| (enlarged(&image), TextureOptions::LINEAR))
             .or_else(|| Some((self.load_cover(cartridge)?, SMOOTH)));
+        // 選ぶたびに読むので、大きな絵をためない。
+        for other in &mut self.cartridges {
+            other.last_screen = Picture::Waiting;
+        }
         let pictures = image.map(|(image, options)| {
             let blurred = scenery::blurred(&image);
             [
@@ -668,7 +659,7 @@ impl Shelf {
         Ok(())
     }
 
-    /// 最後に遊んだカセットがあるか。あれば、先頭にあり、「つづきから」に出す。
+    /// 最後に遊んだカセットがあるか。あれば、先頭にあり、始めから差しておく。
     fn has_recent(&self) -> bool {
         let first = self.cartridges.first();
         first.is_some_and(|cartridge| cartridge.played_at.is_some())
@@ -734,7 +725,7 @@ impl Shelf {
 
     /// お気に入りから外した `index` のカセットが、一覧から消えるなら、その次を選ぶ。無ければ、前を選ぶ。
     fn leave_hidden(&mut self, index: usize) {
-        let before = &self.shown.0;
+        let before = &self.shown;
         let position = before.iter().position(|shown| *shown == index);
         if let Some(position) = position
             && !self.arranged().contains(&index)
@@ -843,7 +834,6 @@ impl Shelf {
         if !shown.contains(&self.selected) {
             self.selected = shown.first().copied().unwrap_or(self.selected);
         }
-        let shown = (shown, self.browse.view.arrangement);
         if self.shown != shown {
             self.shown = shown;
             // 読み直して並びが変わったときは、一番上のままにする。
@@ -963,22 +953,18 @@ impl Shelf {
 
     /// 出しているカセットの場所と、横に続く棚なら、段ごとの機種のID。
     fn grid(&self, corner: Pos2, width: f32) -> (Grid, Vec<&'static str>) {
-        let (shown, arrangement) = &self.shown;
-        if *arrangement == Arrangement::Rows {
-            return (Grid::rows(corner, width, shown.len()), Vec::new());
-        }
         let system = |index: &usize| self.cartridges[*index].system.id;
-        let shelves: Vec<_> = shown.chunk_by(|a, b| system(a) == system(b)).collect();
+        let shelves: Vec<_> = self.shown.chunk_by(|a, b| system(a) == system(b)).collect();
         // 1つの機種だけなら、下の段まで使って、全部並べる。
         if shelves.len() < 2 {
-            return (Grid::cards(corner, width, shown.len()), Vec::new());
+            return (Grid::cards(corner, width, self.shown.len()), Vec::new());
         }
         let counts: Vec<_> = shelves.iter().map(|shelf| shelf.len()).collect();
         let systems = shelves.iter().map(|shelf| system(&shelf[0])).collect();
         (Grid::shelves(corner, width, &counts), systems)
     }
 
-    /// 「つづきから」と一覧を出し、一覧の場所を返す。
+    /// 選んでいるゲームと一覧を出し、一覧の場所を返す。
     fn show_cartridges(&mut self, ui: &mut Ui, pressed: Buttons) -> Grid {
         const SCROLL: &str = "cartridges";
         if self.reveal == Reveal::Top {
@@ -986,25 +972,33 @@ impl Shelf {
             let id = ui.make_persistent_id(egui::Id::new(SCROLL));
             egui::scroll_area::State::default().store(ui.ctx(), id);
         }
+        let bar_height = {
+            let games = items(&self.cartridges);
+            let width = ui.available_width();
+            self.browse.bar_height(ui.painter(), width, &games)
+        };
+        let is_fixed = ui.available_height() >= FEATURED_HEIGHT + bar_height + FIXED_ROOM;
+        if is_fixed {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let size = vec2(ui.available_width(), FEATURED_HEIGHT);
+            let (featured, _) = ui.allocate_exact_size(size, Sense::hover());
+            self.show_featured(ui, featured);
+        }
         let scroll = egui::ScrollArea::vertical()
             .id_salt(SCROLL)
             .auto_shrink(false)
             .show(ui, |ui| {
-                let shown = self.shown.0.clone();
-                let arrangement = self.browse.view.arrangement;
+                let shown = self.shown.clone();
                 let width = ui.available_width();
-                let has_recent = self.has_recent();
-                let recent_height = if has_recent { RECENT_HEIGHT } else { 0.0 };
-                let games = items(&self.cartridges);
-                let bar_height = self.browse.bar_height(ui.painter(), width, &games);
+                let featured_height = if is_fixed { 0.0 } else { FEATURED_HEIGHT };
                 let list_height = if shown.is_empty() {
                     REASON_HEIGHT
                 } else {
                     self.grid(Pos2::ZERO, width).0.height()
                 };
-                let size = vec2(width, recent_height + bar_height + list_height);
+                let size = vec2(width, featured_height + bar_height + list_height);
                 let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-                let (recent, rest) = area.split_top_bottom_at_y(area.top() + recent_height);
+                let (featured, rest) = area.split_top_bottom_at_y(area.top() + featured_height);
                 let (bar, list) = rest.split_top_bottom_at_y(rest.top() + bar_height);
                 let (mut grid, shelves) = self.grid(list.min, width);
                 self.slides.place(&mut grid, &shelves);
@@ -1015,15 +1009,8 @@ impl Shelf {
                 if let Some(selected) = selected.filter(|_| is_usable) {
                     self.use_buttons(pressed, &mut grid, &shown, selected);
                 }
-                if has_recent {
-                    self.load_last_screen(0, ui.ctx());
-                    if self.show_recent(ui, recent) && is_usable {
-                        if !self.slot.is_busy() {
-                            self.selected = 0;
-                            self.reveal = self.reveal.max(Reveal::Sideways);
-                        }
-                        self.slot.start(0);
-                    }
+                if !is_fixed {
+                    self.show_featured(ui, featured);
                 }
                 let selected = shown.iter().position(|index| *index == self.selected);
                 let reveal = std::mem::take(&mut self.reveal);
@@ -1035,18 +1022,19 @@ impl Shelf {
                     let reason = self.browse.reason();
                     draw_text(ui.painter(), list.center(), reason, 15.0, FAINT);
                 }
-                if arrangement == Arrangement::Cards && !shown.is_empty() {
+                if !shown.is_empty() {
                     // ゲームが少なくても、見えている所の下まで、棚を続ける。
                     let seen = ui.clip_rect();
                     for board in grid.boards(seen) {
                         board::draw(ui.painter(), board);
                     }
                 }
+                let mut named = None;
                 for (position, index) in shown.into_iter().enumerate() {
                     let place = grid.place(position);
                     let is_selected = index == self.selected;
                     if is_selected && reveal == Reveal::Selected {
-                        // 一番上の段を選んだときは、「つづきから」も見えるようにする。
+                        // 一番上の段を選んだときは、上に大きく出したものも見えるようにする。
                         // ほかの段は、上に残る帯に隠れないようにする。
                         let top = if place.top() <= list.top() {
                             area.top()
@@ -1073,7 +1061,20 @@ impl Shelf {
                         self.open_details(index, pointer.unwrap_or(place.center()));
                     }
                     self.load_label(index, ui.ctx());
-                    self.draw_item(ui.painter(), index, place, response.hovered());
+                    self.draw_item(ui.painter(), index, place);
+                    // 選んだものの名前は、上に大きく出している。それが隠れることがあれば、ここにも出す。
+                    let is_named = if is_selected {
+                        !is_fixed
+                    } else {
+                        response.hovered()
+                    };
+                    if is_named && (named.is_none() || response.hovered()) {
+                        named = Some((index, place));
+                    }
+                }
+                if let Some((index, place)) = named {
+                    // 隣のカセットや下の段に隠れないように、最後に出す。
+                    draw_name_tag(ui.painter(), self.cartridges[index].name(), place, list);
                 }
                 self.slides.show_sides(ui, &grid, &shelves);
 
@@ -1119,12 +1120,12 @@ impl Shelf {
         }
     }
 
-    /// 一覧の行をクリックしたときのこと。
+    /// 棚のカセットをクリックしたときのこと。
     fn click(&mut self, index: usize) {
         if !self.slot.is_busy() {
             let was_selected = std::mem::replace(&mut self.selected, index) == index;
             // 棚の端で切れているものを押したら、全体を見せる。
-            if !was_selected && self.shown.1 == Arrangement::Cards {
+            if !was_selected {
                 self.reveal = Reveal::Selected;
             }
             // もう差さっているものを選んだだけで、始めてしまわないようにする。
@@ -1135,32 +1136,31 @@ impl Shelf {
         self.choose(index);
     }
 
-    /// 一覧の1つのゲーム。`place` は、その行か、棚の1つ分の場所。
-    fn draw_item(&self, painter: &egui::Painter, index: usize, place: Rect, is_hovered: bool) {
+    /// 棚の1つのゲーム。`place` は、棚の1つ分の場所。
+    fn draw_item(&self, painter: &egui::Painter, index: usize, place: Rect) {
         let cartridge = &self.cartridges[index];
         let is_selected = index == self.selected;
-        let is_away = matches!(
-            self.slot.step(),
-            Some((moving, Step::Coming(_) | Step::Sinking(_))) if moving == index
-        );
-        let arrangement = self.browse.view.arrangement;
-        let icon = icon_place(place, arrangement, cartridge.size(), is_selected);
-        match arrangement {
-            Arrangement::Cards => {
-                // 組のディスクは、後ろの分が棚に残る。
-                if !is_away || cartridge.files.count() > 1 {
-                    let floor = pos2(icon.center().x, place.bottom() - board::FLOOR);
-                    board::draw_shadow(painter, floor, icon.width());
-                }
-                if is_selected && !is_away {
-                    draw_glow(
-                        painter,
-                        cartridge.front(icon),
-                        cartridge.system.cartridge_shape,
-                    );
-                }
-            }
-            Arrangement::Rows => draw_row_back(painter, place, is_selected, is_hovered),
+        // 差しているカセットは、棚には無い。
+        let is_away = self.slot.away() == Some(index);
+        let icon = icon_place(place, cartridge.size(), is_selected);
+        // 組のディスクは、後ろの分が棚に残る。
+        if !is_away || cartridge.files.count() > 1 {
+            let floor = pos2(icon.center().x, place.bottom() - board::FLOOR);
+            board::draw_shadow(painter, floor, icon.width());
+        }
+        // 差している組は、棚に残っている次のディスクを光らせる。
+        let seen = cartridge.stack(icon).nth(usize::from(is_away));
+        if let Some(seen) = seen.filter(|_| is_selected) {
+            draw_glow(painter, seen, cartridge.system.cartridge_shape);
+        }
+        if is_away && cartridge.files.count() == 1 {
+            let place = icon_place(place, cartridge.size(), false);
+            draw_gap(
+                painter,
+                place,
+                cartridge.system.cartridge_shape,
+                is_selected,
+            );
         }
         for place in cartridge.stack(icon).skip(1).rev() {
             cartridge.draw(painter, place);
@@ -1169,12 +1169,6 @@ impl Shelf {
         }
         if !is_away {
             cartridge.draw(painter, cartridge.front(icon));
-        }
-        match arrangement {
-            Arrangement::Cards => {
-                self.draw_plate(painter, cartridge, place, is_selected, is_hovered);
-            }
-            Arrangement::Rows => self.draw_row_texts(painter, cartridge, place, is_selected),
         }
     }
 
@@ -1186,15 +1180,14 @@ impl Shelf {
         is_new.then_some(added.note.as_str())
     }
 
-    /// 名前を、上下のまん中を `at` に合わせて出す。選んでいるものの名前が入りきらなければ、流して見せる。
+    /// 選んでいるゲームの名前を、上下のまん中を `at` に合わせて出す。入りきらなければ、流して見せる。
     fn draw_name(
         &self,
         painter: &egui::Painter,
         at: Pos2,
         name: &str,
         width: f32,
-        (size, color, align): (f32, Color32, Align),
-        is_selected: bool,
+        (size, color): (f32, Color32),
     ) {
         let font = FontId::proportional(size);
         let short = elided(
@@ -1206,10 +1199,9 @@ impl Shelf {
             1,
             Align::LEFT,
         );
-        let left = at.x - short.size().x * align.to_factor();
-        let place = Rect::from_min_size(pos2(left, at.y - short.size().y / 2.0), short.size());
-        let full = is_selected.then(|| painter.layout_no_wrap(name.to_owned(), font, color));
-        if let Some(full) = full.filter(|_| short.elided) {
+        let place = Rect::from_min_size(pos2(at.x, at.y - short.size().y / 2.0), short.size());
+        if short.elided {
+            let full = painter.layout_no_wrap(name.to_owned(), font, color);
             let hidden = full.size().x - place.width();
             let phase = self
                 .marquee
@@ -1227,80 +1219,65 @@ impl Shelf {
         painter.galley(place.min, short, color);
     }
 
-    /// 棚板の手前に書く名前。
-    fn draw_plate(
-        &self,
-        painter: &egui::Painter,
-        cartridge: &Cartridge,
-        place: Rect,
-        is_selected: bool,
-        is_hovered: bool,
-    ) {
-        let center = place.center_bottom() - vec2(0.0, board::FACE / 2.0);
-        let width = place.width() - 2.0 * PLATE_PADDING;
-        let note = self.note(cartridge);
-        let [name_shift, note_shift] = PLATE_LINES;
-        let at = center + vec2(0.0, if note.is_some() { name_shift } else { 0.0 });
-        let ink = match (is_selected, is_hovered) {
-            (true, _) => HIGHLIGHT,
-            (false, true) => TEXT,
-            (false, false) => FAINT,
-        };
-        let look = (13.0, ink, Align::Center);
-        self.draw_name(painter, at, cartridge.name(), width, look, is_selected);
-        if let Some(note) = note {
-            let at = center + vec2(0.0, note_shift);
-            draw_elided(painter, at, note, 10.5, FAINT, width, Align::Center);
-        }
-    }
-
-    fn draw_row_texts(
-        &self,
-        painter: &egui::Painter,
-        cartridge: &Cartridge,
-        row: Rect,
-        is_selected: bool,
-    ) {
-        let middle = row.center().y;
-        let mut right = row.right() - DATE_RIGHT;
-        let is_wide = row.width() >= WIDE_ROW;
-        let date = cartridge.played_at.map(playtime::day_in_words);
-        let note = date.or_else(|| self.note(cartridge).map(str::to_owned));
-        if let Some(note) = note.filter(|_| is_wide) {
-            let font = FontId::proportional(14.0);
-            painter.text(pos2(right, middle), Align2::RIGHT_CENTER, note, font, FAINT);
-        }
-        if let Some(time) = layout_time(painter, cartridge.playtime) {
-            right = if is_wide {
-                row.right() - TIME_RIGHT
-            } else {
-                right - CLOCK_WIDTH - time.size().x
-            };
-            draw_time(painter, pos2(right, middle), time);
-        } else if is_wide {
-            right = row.right() - TIME_RIGHT;
-        }
-        let limit = right - 16.0;
-        let left = row.left() + ROW_TEXT_LEFT;
-        let width = limit - left;
-        let [name, kind] = ROW_LINES.map(|offset| pos2(left, middle + offset));
-        let look = (20.0, TEXT, Align::LEFT);
-        self.draw_name(painter, name, cartridge.name(), width, look, is_selected);
-        draw_elided(
-            painter,
-            kind,
-            &cartridge.kind(),
-            13.0,
-            FAINT,
-            width,
-            Align::LEFT,
-        );
-    }
-
-    /// 先頭のカセットを出す、「つづきから」の帯。ボタンか画面が押されたら `true`。
-    fn show_recent(&self, ui: &Ui, area: Rect) -> bool {
+    /// 選んでいるゲームを、最後に遊んだ画面と一緒に、大きく出す。ボタンか画面を押すと、始める。
+    fn show_featured(&mut self, ui: &Ui, area: Rect) {
+        self.load_last_screen(self.selected, ui.ctx());
+        // 前のゲームの名前が流れていた続きから、流し始めないようにする。
+        let game = self.cartridges[self.selected].path();
+        self.marquee.follow(game, ui.input(|input| input.time));
+        let cartridge = &self.cartridges[self.selected];
+        let is_playable = cartridge.system.is_playable;
         let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-        let cartridge = &self.cartridges[0];
+        let picture = self.draw_featured_picture(&painter, area);
+
+        let left = picture.right() + 30.0;
+        let right = area.right() - MARGIN;
+        let middle = area.center().y;
+        let look = (26.0, TEXT);
+        let at = pos2(left, middle - 47.0);
+        self.draw_name(&painter, at, cartridge.name(), right - left, look);
+        let mut kind = cartridge.kind();
+        if let Some(note) = self.note(cartridge) {
+            kind = format!("{kind}  {note}");
+        }
+        let at = pos2(left, middle - 17.0);
+        draw_elided(&painter, at, &kind, 13.0, FAINT, right - left, Align::LEFT);
+
+        let mut left = left;
+        let mut is_clicked = false;
+        if is_playable {
+            let button = Rect::from_min_size(pos2(left, middle + 12.0), PLAY_SIZE);
+            // 本体のボタンと同じ理由で、キーボードでは選べないようにする。
+            let response = ui.interact(button, ui.id().with("play"), Sense::CLICK);
+            draw_white_button(&painter, button, response.hovered());
+            let text = if cartridge.played_at.is_some() {
+                text!("shelf.continue")
+            } else {
+                text!("shelf.start")
+            };
+            let width = text_width(&painter, text, 14.0);
+            let start = button.center() - vec2((width + 21.0) / 2.0, 0.0);
+            Icon::Play.draw(&painter, start + vec2(7.0, 0.0), 7.0, INK);
+            let font = FontId::proportional(14.0);
+            let at = start + vec2(21.0, 0.0);
+            painter.text(at, Align2::LEFT_CENTER, text, font, INK);
+            let picture = ui.interact(picture, ui.id().with("last screen"), Sense::CLICK);
+            is_clicked = response.clicked() || picture.clicked();
+            left = button.right() + 28.0;
+        }
+        self.draw_records(&painter, pos2(left, middle), right);
+        // 見た目を変える画面を出している間は、使わない。
+        if is_clicked && self.customizing.is_none() {
+            if !self.slot.is_busy() {
+                self.reveal = self.reveal.max(Reveal::Sideways);
+            }
+            self.slot.start(self.selected);
+        }
+    }
+
+    /// 選んでいるゲームの、最後に遊んだ画面を出し、その場所を返す。無ければ、カセットを出す。
+    fn draw_featured_picture(&self, painter: &Painter, area: Rect) -> Rect {
+        let cartridge = &self.cartridges[self.selected];
         let pictures = match &cartridge.last_screen {
             Picture::Ready(pictures) => Some(pictures),
             Picture::Waiting | Picture::None => None,
@@ -1309,13 +1286,20 @@ impl Shelf {
             let part = cropped(blurred.size_vec2(), area.size());
             (blurred, part)
         });
-        draw_backdrop(&painter, area, backdrop);
+        draw_backdrop(painter, area, backdrop);
 
-        let ratio = pictures.map_or(1.0, |[picture, _]| picture.aspect_ratio());
-        let ratio = ratio.clamp(*RECENT_RATIOS.start(), *RECENT_RATIOS.end());
-        let height = area.height() - 2.0 * RECENT_MARGIN;
-        let corner = area.min + vec2(MARGIN, RECENT_MARGIN);
+        let size = pictures.map_or(cartridge.size(), |[picture, _]| picture.size_vec2());
+        let ratio = size.x / size.y;
+        let ratio = ratio.clamp(*FEATURED_RATIOS.start(), *FEATURED_RATIOS.end());
+        let height = area.height() - 2.0 * FEATURED_MARGIN;
+        let corner = area.min + vec2(MARGIN, FEATURED_MARGIN);
         let place = Rect::from_min_size(corner, vec2(height * ratio, height));
+        let Some([picture, _]) = pictures else {
+            let scaling = (place.size() / cartridge.size()).min_elem();
+            let icon = Rect::from_center_size(place.center(), cartridge.size() * scaling);
+            cartridge.draw(painter, icon);
+            return place;
+        };
         let radius = CornerRadius::same(12);
         let shadow = Shadow {
             offset: [0, 8],
@@ -1324,59 +1308,52 @@ impl Shelf {
             color: Color32::from_black_alpha(170),
         };
         painter.add(shadow.as_shape(place, radius));
-        if let Some([picture, _]) = pictures {
-            let part = cropped(picture.size_vec2(), place.size());
-            let shape = RectShape::filled(place, radius, Color32::WHITE);
-            painter.add(shape.with_texture(picture.id(), part));
-        } else {
-            painter.rect_filled(place, radius, cartridge.shell().paper);
-        }
+        let part = cropped(picture.size_vec2(), place.size());
+        let shape = RectShape::filled(place, radius, Color32::WHITE);
+        painter.add(shape.with_texture(picture.id(), part));
+        place
+    }
 
-        let left = place.right() + 34.0;
-        let right = area.right() - MARGIN;
-        let at = pos2(left, area.center().y - 34.0);
-        let (name, width) = (cartridge.name(), right - left);
-        draw_elided(&painter, at, name, 28.0, TEXT, width, Align::LEFT);
-
-        let button = Rect::from_min_size(pos2(left, area.center().y + 6.0), RESUME_SIZE);
-        // 本体のボタンと同じ理由で、キーボードでは選べないようにする。
-        let response = ui.interact(button, ui.id().with("resume"), Sense::CLICK);
-        draw_white_button(&painter, button, response.hovered());
-        let middle = button.left_center();
-        Icon::Play.draw(&painter, middle + vec2(24.0, 0.0), 7.0, INK);
-        let font = FontId::proportional(14.0);
-        let text = middle + vec2(38.0, 0.0);
-        painter.text(
-            text,
-            Align2::LEFT_CENTER,
-            text!("shelf.continue"),
-            font,
-            INK,
-        );
-
-        if let Some(time) = layout_time(&painter, cartridge.playtime) {
-            let left = button.right_center() + vec2(19.0, 0.0);
+    /// 選んでいるゲームの、遊んだ時間と日を、`at` から右へ並べる。`right` までに入らないものは出さない。
+    fn draw_records(&self, painter: &Painter, at: Pos2, right: f32) {
+        let cartridge = &self.cartridges[self.selected];
+        let time = playtime::total_in_words(cartridge.playtime);
+        let time = time.unwrap_or(text!("details.no_playtime").to_owned());
+        let day = cartridge.played_at.map(playtime::moment_in_words);
+        let day = day.unwrap_or(text!("details.not_yet").to_owned());
+        let mut left = at.x;
+        for (name, value) in [
+            (text!("details.playtime"), time),
+            (text!("details.played_at"), day),
+        ] {
+            let width = text_width(painter, name, 11.5).max(text_width(painter, &value, 15.0));
             // 狭いウィンドウでは、途中で切れるより、出さない方がよい。
-            if left.x + CLOCK_WIDTH + time.size().x <= right {
-                draw_time(&painter, left, time);
+            if left + width > right {
+                break;
             }
+            let write = |y: f32, text: &str, size, color| {
+                let at = pos2(left, at.y + y);
+                painter.text(
+                    at,
+                    Align2::LEFT_CENTER,
+                    text,
+                    FontId::proportional(size),
+                    color,
+                );
+            };
+            write(20.0, name, 11.5, FAINT);
+            write(41.0, &value, 15.0, TEXT);
+            left += width + 30.0;
         }
-        let picture = ui.interact(place, ui.id().with("last screen"), Sense::CLICK);
-        response.clicked() || picture.clicked()
     }
 
     /// 口へ動くカセットが出て、口から戻るカセットが帰る場所。
     fn home(&self, index: usize, grid: Option<&Grid>, screen: Rect) -> Rect {
         let cartridge = &self.cartridges[index];
-        let position = self.shown.0.iter().position(|shown| *shown == index);
+        let position = self.shown.iter().position(|shown| *shown == index);
         let place = grid.zip(position).map(|(grid, position)| {
             let is_selected = index == self.selected;
-            icon_place(
-                grid.place(position),
-                self.shown.1,
-                cartridge.size(),
-                is_selected,
-            )
+            icon_place(grid.place(position), cartridge.size(), is_selected)
         });
         // 一覧に出ていなければ、画面の上の外にする。
         let outside = || {
@@ -1402,7 +1379,7 @@ impl Shelf {
         {
             self.load_label(index, context);
             let cartridge = &self.cartridges[index];
-            // 口から上がった割合と、一覧の行へ近づいた割合。
+            // 口から上がった割合と、棚の場所へ近づいた割合。
             let (raised, away) = match step {
                 Step::Resting => (0.0, None),
                 Step::Rising(progress) => (ease_in_ease_out(progress), None),
@@ -1769,19 +1746,34 @@ fn items(cartridges: &[Cartridge]) -> Vec<Item<'_>> {
     items.collect()
 }
 
-/// 棚の行の背景。
-fn draw_row_back(painter: &egui::Painter, place: Rect, is_selected: bool, is_hovered: bool) {
-    let radius = CornerRadius::same(14);
-    let fill = match (is_selected, is_hovered) {
-        (true, _) => 34,
-        (false, true) => 20,
-        (false, false) => 10,
-    };
-    painter.rect_filled(place, radius, Color32::from_white_alpha(fill));
-    if is_selected {
-        let stroke = Stroke::new(2.5, HIGHLIGHT);
-        painter.rect_stroke(place, radius, stroke, StrokeKind::Inside);
-    }
+/// カセットを差していて、空いている所。
+fn draw_gap(painter: &Painter, place: Rect, shape: CartridgeShape, is_selected: bool) {
+    let corner = shell::corner(shape, place);
+    painter.rect_filled(place, corner, Color32::from_black_alpha(70));
+    let (width, light) = if is_selected { (2.0, 0.6) } else { (1.3, 0.16) };
+    let edge = Stroke::new(width, TEXT.gamma_multiply(light));
+    painter.rect_stroke(place, corner, edge, StrokeKind::Inside);
+}
+
+/// `place` にあるカセットの名前を、棚板に重ねて出す。`list` の左右からはみ出さないようにする。
+fn draw_name_tag(painter: &Painter, name: &str, place: Rect, list: Rect) {
+    let most = list.width() - 2.0 * (NAME_PADDING + MARGIN / 2.0);
+    let width = text_width(painter, name, 12.5).min(most);
+    let size = vec2(width + 2.0 * NAME_PADDING, NAME_HEIGHT);
+    let half = size.x / 2.0 + MARGIN / 2.0;
+    let center = pos2(
+        place
+            .center()
+            .x
+            .clamp(list.left() + half, list.right() - half),
+        place.bottom() - board::FACE,
+    );
+    let tag = Rect::from_center_size(center, size);
+    painter.rect_filled(tag, NAME_HEIGHT / 2.0, PANEL);
+    let edge = Stroke::new(1.0, TEXT.gamma_multiply(0.2));
+    painter.rect_stroke(tag, NAME_HEIGHT / 2.0, edge, StrokeKind::Inside);
+    let left = pos2(tag.left() + NAME_PADDING, center.y);
+    draw_elided(painter, left, name, 12.5, TEXT, width + 1.0, Align::LEFT);
 }
 
 /// 選んだカセットのまわりの光。
@@ -1795,37 +1787,13 @@ fn draw_glow(painter: &egui::Painter, place: Rect, shape: CartridgeShape) {
     painter.add(glow.as_shape(place, shell::corner(shape, place)));
 }
 
-/// 棚の行か、棚の1つ分の中で、`size` の形の絵を出す場所。
-fn icon_place(place: Rect, arrangement: Arrangement, size: Vec2, is_selected: bool) -> Rect {
-    let (center, scaling) = match arrangement {
-        Arrangement::Cards => {
-            let scaling = (CARD_ICON_SIZE / size).min_elem();
-            let lift = if is_selected { CARD_LIFT } else { 0.0 };
-            let height = board::FLOOR + lift + size.y * scaling / 2.0;
-            (place.center_bottom() - vec2(0.0, height), scaling)
-        }
-        Arrangement::Rows => {
-            let center = place.left_center() + vec2(ROW_ICON_CENTER, 0.0);
-            (center, ROW_ICON_SIZE / size.max_elem())
-        }
-    };
+/// 棚の1つ分の `place` の中で、`size` の形の絵を出す場所。
+fn icon_place(place: Rect, size: Vec2, is_selected: bool) -> Rect {
+    let scaling = (CARD_ICON_SIZE / size).min_elem();
+    let lift = if is_selected { CARD_LIFT } else { 0.0 };
+    let height = board::FLOOR + lift + size.y * scaling / 2.0;
+    let center = place.center_bottom() - vec2(0.0, height);
     Rect::from_center_size(center, size * scaling)
-}
-
-/// 遊んだ時間の文字。1分に満たなければ `None`。
-fn layout_time(painter: &egui::Painter, seconds: u64) -> Option<Arc<egui::Galley>> {
-    let time = playtime::in_words(seconds)?;
-    let font = FontId::proportional(14.0);
-    Some(painter.layout_no_wrap(time, font, TEXT.gamma_multiply(0.8)))
-}
-
-/// 時計の絵と、[`layout_time`] の文字。`left` は、左の端の上下のまん中。
-fn draw_time(painter: &egui::Painter, left: Pos2, time: Arc<egui::Galley>) {
-    let color = TEXT.gamma_multiply(0.8);
-    let center = left + vec2(CLOCK_RADIUS, 0.0);
-    Icon::Clock.draw(painter, center, CLOCK_RADIUS, color);
-    let corner = left + vec2(CLOCK_WIDTH, -time.size().y / 2.0);
-    painter.galley(corner, time, color);
 }
 
 /// 本体に浮き出た文字。
@@ -1939,24 +1907,23 @@ mod tests {
     }
 
     #[test]
-    fn up_and_down_move_the_selection() {
+    fn the_buttons_move_the_selection() {
         let folder = TestFolder::new();
         for name in ["a.gb", "b.gb", "c.gb"] {
             fs::write(folder.path().join(name), "").unwrap();
         }
         let context = egui::Context::default();
         let mut shelf = Shelf::default();
-        shelf.browse.view.arrangement = Arrangement::Rows;
         frame(&mut shelf, &context, &[Button::Down], &[]);
         assert_eq!(shelf.selected, 0);
         shelf.load(folder.path()).unwrap();
         for (button, expected) in [
-            (Button::Up, 0),
-            (Button::Down, 1),
+            (Button::Left, 0),
             (Button::Right, 1),
-            (Button::Down, 2),
-            (Button::Down, 2),
-            (Button::Up, 1),
+            (Button::Down, 1),
+            (Button::Right, 2),
+            (Button::Right, 2),
+            (Button::Left, 1),
         ] {
             frame(&mut shelf, &context, &[button], &[]);
             assert_eq!(shelf.selected, expected, "{button:?}");
@@ -1971,7 +1938,7 @@ mod tests {
         let _ = context.run(RawInput::default(), |context| {
             let painter = context.layer_painter(egui::LayerId::background());
             let items = items(&shelf.cartridges);
-            top = shelf.browse.bar_height(&painter, 820.0, &items);
+            top = FEATURED_HEIGHT + shelf.browse.bar_height(&painter, 820.0, &items);
         });
         shelf.grid(pos2(0.0, top), 820.0).0.place(index)
     }
@@ -2017,21 +1984,18 @@ mod tests {
             fs::write(folder.path().join(name), "").unwrap();
         }
         fs::write(folder.path().join("b.sav"), "").unwrap();
-        for arrangement in [Arrangement::Cards, Arrangement::Rows] {
-            let context = egui::Context::default();
-            let mut shelf = Shelf::default();
-            shelf.browse.view.arrangement = arrangement;
-            shelf.load(folder.path()).unwrap();
-            let at = place(&mut shelf, &context, 1).center();
-            assert_eq!(right_click(&mut shelf, &context, at), None);
-            assert_eq!(shelf.details.as_ref().unwrap().cartridge, 1);
-            assert_eq!((shelf.selected, shelf.inserting()), (1, None));
-            // 後ろの棚を押しても、閉じるだけになる。
-            let behind = place(&mut shelf, &context, 0).left_top() + vec2(4.0, 20.0);
-            click(&mut shelf, &context, behind);
-            assert!(shelf.details.is_none());
-            assert_eq!((shelf.selected, shelf.inserting()), (1, None));
-        }
+        let context = egui::Context::default();
+        let mut shelf = Shelf::default();
+        shelf.load(folder.path()).unwrap();
+        let at = place(&mut shelf, &context, 1).center();
+        assert_eq!(right_click(&mut shelf, &context, at), None);
+        assert_eq!(shelf.details.as_ref().unwrap().cartridge, 1);
+        assert_eq!((shelf.selected, shelf.inserting()), (1, None));
+        // 後ろの棚を押しても、閉じるだけになる。
+        let behind = place(&mut shelf, &context, 0).left_top() + vec2(4.0, 20.0);
+        click(&mut shelf, &context, behind);
+        assert!(shelf.details.is_none());
+        assert_eq!((shelf.selected, shelf.inserting()), (1, None));
     }
 
     #[test]
@@ -2124,14 +2088,14 @@ mod tests {
         press(&mut shelf, Button::R1);
         press(&mut shelf, Button::Right);
         for (shown, selected, next) in [(&[0, 2, 3][..], 2, 3), (&[0, 3], 3, 0), (&[0], 0, 0)] {
-            assert_eq!((&shelf.shown.0[..], shelf.selected), (shown, selected));
+            assert_eq!((&shelf.shown[..], shelf.selected), (shown, selected));
             for button in [Button::West, Button::Down, Button::East] {
                 press(&mut shelf, button);
             }
             frame(&mut shelf, &context, &[], &[]);
             assert_eq!(shelf.selected, next);
         }
-        assert!(shelf.shown.0.is_empty());
+        assert!(shelf.shown.is_empty());
         // 一覧に残るなら、選んだままにする。
         press(&mut shelf, Button::L1);
         press(&mut shelf, Button::Right);
@@ -2149,8 +2113,8 @@ mod tests {
         let context = egui::Context::default();
         let mut shelf = Shelf::default();
         shelf.load(folder.path()).unwrap();
-        // 帯の右の端の、2つのボタンの左にある。
-        let order = pos2(680.0, 28.0);
+        // 帯の右の端にある。
+        let order = pos2(760.0, FEATURED_HEIGHT + 28.0);
         click(&mut shelf, &context, order);
         assert!(shelf.has_popup());
         shelf.load(folder.path()).unwrap();
@@ -2182,24 +2146,40 @@ mod tests {
             draw(&mut shelf, &context, &[button], window(crate::MIN_SIZE));
         }
         let output = settle(&mut shelf, &context, crate::MIN_SIZE);
-        // 白い名前から、その上に立っているカセットまで。
-        let selected = output
-            .shapes
-            .iter()
+        // 上に大きく出したものは隠れるので、名前の札が出る。札から、その上に立っているカセットまで。
+        let name = shelf.cartridges[shelf.selected].name();
+        let mut shapes = output.shapes.iter().rev();
+        let (seen, tag) = shapes
             .find_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) if text.fallback_color == HIGHLIGHT => {
+                egui::Shape::Text(text) if text.galley.text() == name => {
                     Some((clipped.clip_rect, text.visual_bounding_rect()))
                 }
                 _ => None,
-            });
-        let (seen, name) = selected.unwrap();
-        let bottom = name.center().y + board::FACE / 2.0;
-        let place = name.with_max_y(bottom);
+            })
+            .unwrap();
+        let bottom = tag.center().y + board::FACE;
+        let place = tag.with_max_y(bottom);
         let place = place.with_min_y(bottom - browse::CARD_HEIGHT);
         assert!(seen.contains_rect(place), "{seen} {place}");
     }
 
-    /// 棚板に書いた名前の、見えている場所。ラベルにも同じ文字があるので、後から描いたほうを使う。
+    /// 棚のカセットのラベルに書いた名前の、見えている場所。上に大きく出したものは除く。
+    fn card_place(output: &FullOutput, name: &str) -> Option<Rect> {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == name
+                        && clipped.clip_rect.height() > FEATURED_HEIGHT =>
+                {
+                    Some(text.visual_bounding_rect().intersect(clipped.clip_rect))
+                }
+                _ => None,
+            })
+    }
+
+    /// `name` の文字の、見えている場所。同じ文字があれば、後から描いたほうを使う。
     fn text_place(output: &FullOutput, name: &str) -> Option<Rect> {
         let mut shapes = output.shapes.iter().rev();
         shapes.find_map(|clipped| match &clipped.shape {
@@ -2230,7 +2210,7 @@ mod tests {
     fn selected_place(shelf: &Shelf, width: f32) -> Rect {
         let (mut grid, systems) = shelf.grid(Pos2::ZERO, width);
         shelf.slides.place(&mut grid, &systems);
-        let mut shown = shelf.shown.0.iter();
+        let mut shown = shelf.shown.iter();
         grid.place(shown.position(|index| *index == shelf.selected).unwrap())
     }
 
@@ -2245,7 +2225,7 @@ mod tests {
         shelf.load(folder.path()).unwrap();
         let selected = |shelf: &Shelf, output: &FullOutput| {
             let name = shelf.cartridges[shelf.selected].name().to_owned();
-            text_place(output, &name).unwrap().center()
+            card_place(output, &name).unwrap().center()
         };
         for button in [[Button::Right; 15].as_slice(), &[Button::Left; 3]].concat() {
             frame(&mut shelf, &context, &[button], &[]);
@@ -2276,9 +2256,9 @@ mod tests {
         assert_eq!(shelf.cartridges[shelf.selected].name(), "22");
 
         // 棚だけを動かして隠れていたら、見えるところまで戻して、そこに出す。
-        click(&mut shelf, &context, pos2(810.0, before.y - 60.0));
+        click(&mut shelf, &context, pos2(810.0, before.y));
         let output = settle(&mut shelf, &context, crate::SIZE);
-        assert!(text_place(&output, "22").is_none_or(|place| !place.is_positive()));
+        assert!(card_place(&output, "22").is_none_or(|place| !place.is_positive()));
         frame(&mut shelf, &context, &[Button::West], &[]);
         let output = settle(&mut shelf, &context, crate::SIZE);
         let place = selected_place(&shelf, crate::SIZE[0]);
@@ -2288,41 +2268,36 @@ mod tests {
     }
 
     #[test]
-    fn the_last_game_is_seen_at_the_top_after_loading() {
-        for arrangement in [Arrangement::Cards, Arrangement::Rows] {
-            let folder = TestFolder::new();
-            put_games(&folder, (10..49).map(|index| format!("{index}.gba")));
-            let mut shelf = played_shelf(&folder, &["49.gba"]);
-            shelf.browse.view.arrangement = arrangement;
-            let context = egui::Context::default();
-            crate::font::install(&context);
-            let is_seen = |output: &FullOutput, name: &str| {
-                text_place(output, name).is_some_and(|place| place.height() > 8.0)
-            };
-            // 遊んで戻ったときは、動いている途中でも、一番上に戻す。
-            for frames in [90, 1] {
-                let output = settle(&mut shelf, &context, crate::SIZE);
-                assert!(
-                    is_seen(&output, text!("shelf.continue")),
-                    "{arrangement:?} {frames}"
-                );
-                assert_eq!(shelf.cartridges[shelf.selected].name(), "49");
-
-                frame(&mut shelf, &context, &[Button::Up], &[]);
-                for _ in 0..frames {
-                    frame(&mut shelf, &context, &[], &[]);
-                }
-                if frames > 1 {
-                    let output = settle(&mut shelf, &context, crate::SIZE);
-                    let name = shelf.cartridges[shelf.selected].name();
-                    assert!(name != "49" && is_seen(&output, name), "{name}");
-                    assert!(!is_seen(&output, text!("shelf.continue")));
-                }
-                shelf.refresh(&folder.path().join("49.gba"));
-            }
+    fn the_shelf_goes_back_to_the_top_after_playing() {
+        let folder = TestFolder::new();
+        put_games(&folder, (10..49).map(|index| format!("{index}.gba")));
+        let mut shelf = played_shelf(&folder, &["49.gba"]);
+        let context = egui::Context::default();
+        crate::font::install(&context);
+        let is_seen = |output: &FullOutput, name: &str| {
+            card_place(output, name).is_some_and(|place| place.is_positive())
+        };
+        // 遊んで戻ったときは、動いている途中でも、一番上に戻す。
+        for frames in [90, 1] {
             let output = settle(&mut shelf, &context, crate::SIZE);
-            assert!(is_seen(&output, text!("shelf.continue")), "{arrangement:?}");
+            // 名前の順なので、先頭は「10」。遊んだものは、下のほうにある。
+            assert!(is_seen(&output, "10"), "{frames}");
+            assert_eq!(shelf.cartridges[shelf.selected].name(), "49");
+
+            frame(&mut shelf, &context, &[Button::Up], &[]);
+            for _ in 0..frames {
+                frame(&mut shelf, &context, &[], &[]);
+            }
+            if frames > 1 {
+                let output = settle(&mut shelf, &context, crate::SIZE);
+                let name = shelf.cartridges[shelf.selected].name();
+                assert!(name != "49" && is_seen(&output, name), "{name}");
+                assert!(!is_seen(&output, "10"));
+            }
+            shelf.refresh(&folder.path().join("49.gba"));
         }
+        let output = settle(&mut shelf, &context, crate::SIZE);
+        assert!(is_seen(&output, "10"));
     }
 
     #[test]
@@ -2364,7 +2339,7 @@ mod tests {
         let mut shelf = Shelf::default();
         shelf.load(folder.path()).unwrap();
         let output = settle(&mut shelf, &context, crate::MIN_SIZE);
-        let name = |output: &FullOutput| text_place(output, "gb11").unwrap().center();
+        let name = |output: &FullOutput| card_place(output, "gb11").unwrap().center();
         let mut now = name(&output);
         let pointer = Event::PointerMoved(now);
         for (delta, moved) in [
@@ -2390,7 +2365,7 @@ mod tests {
     }
 
     #[test]
-    fn the_resumed_game_is_shown_without_leaving_the_top() {
+    fn the_started_game_is_shown_without_leaving_the_top() {
         for size in [crate::SIZE, crate::MIN_SIZE] {
             let folder = TestFolder::new();
             put_games(&folder, ["a.gb".to_owned()]);
@@ -2399,11 +2374,9 @@ mod tests {
             let context = egui::Context::default();
             crate::font::install(&context);
             settle(&mut shelf, &context, size);
-            // ほかのものを選び、最後に遊んだものは、右に隠れているようにする。
-            draw(&mut shelf, &context, &[Button::Up], window(size));
+            // 選んだものが、右に隠れているようにする。
             shelf.slides = Slides::default();
             let output = settle(&mut shelf, &context, size);
-            assert_eq!(shelf.cartridges[shelf.selected].name(), "a");
             let button = text_place(&output, text!("shelf.continue")).unwrap();
             for event in click_events(button.center(), PointerButton::Primary) {
                 let raw = RawInput {
@@ -2412,7 +2385,7 @@ mod tests {
                 };
                 draw(&mut shelf, &context, &[], raw);
             }
-            assert_eq!((shelf.selected, shelf.inserting()), (0, Some(0)));
+            assert!(shelf.slot.is_on() && shelf.selected == 0);
             let output = settle(&mut shelf, &context, size);
             assert_eq!(text_place(&output, text!("shelf.continue")), Some(button));
             let place = selected_place(&shelf, size[0]);
@@ -2449,12 +2422,12 @@ mod tests {
         shelf.load(folder.path()).unwrap();
         let settle = |shelf: &mut Shelf| settle(shelf, &context, crate::SIZE);
         let output = settle(&mut shelf);
-        let first = text_place(&output, "a").unwrap();
-        let second = text_place(&output, "10").unwrap();
-        // 文字の高さの違いの分だけ、少しずれる。
+        let first = card_place(&output, "a").unwrap();
+        let second = card_place(&output, "10").unwrap();
+        // ラベルの高さの違いの分だけ、少しずれる。
         let distance = second.center().y - first.center().y;
-        assert!((distance - browse::CARD_HEIGHT).abs() < 3.0, "{distance}");
-        assert!(text_place(&output, "29").is_none_or(|place| !place.is_positive()));
+        assert!((distance - browse::CARD_HEIGHT).abs() < 20.0, "{distance}");
+        assert!(card_place(&output, "29").is_none_or(|place| !place.is_positive()));
 
         // 下の棚へ移って、右の端まで動く。
         frame(&mut shelf, &context, &[Button::Down], &[]);
@@ -2463,16 +2436,16 @@ mod tests {
         }
         let output = settle(&mut shelf);
         assert_eq!(shelf.cartridges[shelf.selected].name(), "29");
-        let last = text_place(&output, "29").unwrap();
+        let last = card_place(&output, "29").unwrap();
         assert!(last.is_positive() && last.right() < crate::SIZE[0]);
         // 上の棚は、動かない。
-        assert_eq!(text_place(&output, "a").unwrap(), first);
+        assert_eq!(card_place(&output, "a").unwrap().left(), first.left());
 
         // 左の端の矢印を押すと、選んでいるものは変えずに戻る。
         let selected = shelf.selected;
-        click(&mut shelf, &context, pos2(10.0, last.center().y - 60.0));
+        click(&mut shelf, &context, pos2(10.0, last.center().y));
         let output = settle(&mut shelf);
-        assert!(text_place(&output, "29").is_none_or(|place| !place.is_positive()));
+        assert!(card_place(&output, "29").is_none_or(|place| !place.is_positive()));
         assert_eq!((shelf.selected, shelf.inserting()), (selected, None));
     }
 
@@ -2485,10 +2458,10 @@ mod tests {
         let (grid, _) = shelf.grid(Pos2::ZERO, 820.0);
         let screen = Rect::from_min_size(Pos2::ZERO, crate::SIZE.into());
         for position in 0..2 {
-            let index = shelf.shown.0[position];
+            let index = shelf.shown[position];
             let size = shelf.cartridges[index].size();
             let is_selected = index == shelf.selected;
-            let icon = icon_place(grid.place(position), Arrangement::Cards, size, is_selected);
+            let icon = icon_place(grid.place(position), size, is_selected);
             assert_eq!(shelf.home(index, Some(&grid), screen), icon);
             let floor = grid.place(position).bottom() - board::FLOOR;
             let lift = if is_selected { CARD_LIFT } else { 0.0 };
@@ -2503,8 +2476,7 @@ mod tests {
             for width in [crate::MIN_SIZE[0], 700.0, crate::SIZE[0], 1111.0, 1440.0] {
                 let grid = Grid::cards(Pos2::ZERO, width, 20);
                 let scale = |index| {
-                    let icon =
-                        icon_place(grid.place(index), Arrangement::Cards, size * SCALE, false);
+                    let icon = icon_place(grid.place(index), size * SCALE, false);
                     scale(icon.width(), size.x).to_bits()
                 };
                 let first = grid.place(0);
@@ -2530,12 +2502,12 @@ mod tests {
         for button in [Button::East, Button::North, Button::West] {
             assert_eq!(frame(&mut shelf, &context, &[button], &[]), None);
         }
-        assert!(shelf.shown.0.is_empty() && shelf.inserting().is_none());
+        assert!(shelf.shown.is_empty() && shelf.inserting().is_none());
         assert!(!shelf.is_customizing() && shelf.details.is_none());
         for _ in 0..2 {
             frame(&mut shelf, &context, &[Button::R1], &[]);
         }
-        assert_eq!((shelf.selected, &shelf.shown.0[..]), (1, &[1, 2][..]));
+        assert_eq!((shelf.selected, &shelf.shown[..]), (1, &[1, 2][..]));
         frame(&mut shelf, &context, &[Button::Right], &[]);
         frame(&mut shelf, &context, &[Button::East], &[]);
         assert_eq!(shelf.inserting(), Some(2));
@@ -2562,7 +2534,7 @@ mod tests {
         let typed = [key(Key::X, Modifiers::NONE), Event::Text("x".to_owned())];
         frame(&mut shelf, &context, &[Button::East], &typed);
         frame(&mut shelf, &context, &[], &[]);
-        assert_eq!((shelf.selected, &shelf.shown.0[..]), (1, &[1][..]));
+        assert_eq!((shelf.selected, &shelf.shown[..]), (1, &[1][..]));
         assert_eq!(shelf.inserting(), None);
         // Enter で打ち終わると、棚の操作に戻る。
         let enter = [key(Key::Enter, Modifiers::NONE)];
@@ -2572,7 +2544,7 @@ mod tests {
         assert_eq!(shelf.inserting(), Some(1));
         let escape = [key(Key::Escape, Modifiers::NONE)];
         frame(&mut shelf, &context, &[], &escape);
-        assert_eq!(shelf.shown.0, [0, 1]);
+        assert_eq!(shelf.shown, [0, 1]);
     }
 
     #[test]
@@ -2610,7 +2582,7 @@ mod tests {
                 .browse
                 .bar_height(&painter, 820.0, &items(&shelf.cartridges));
             let grid = Grid::cards(Pos2::ZERO, 820.0, names.len());
-            height = RECENT_HEIGHT + bar + grid.height();
+            height = FEATURED_HEIGHT + bar + grid.height();
         });
         let room = crate::SIZE[1] - console::HEIGHT;
         assert!(height <= room, "{height} {room}");
@@ -2633,9 +2605,9 @@ mod tests {
         }
         let selected = shelf.selected;
         assert_eq!(selected, 48);
-        // 右の端に、「縦一列に並べる」がある。
-        click(&mut shelf, &context, pos2(780.0, 28.0));
-        assert_eq!(shelf.view().arrangement, Arrangement::Rows);
+        // 右の端に、並べ替えのボタンがある。
+        click(&mut shelf, &context, pos2(780.0, FEATURED_HEIGHT + 28.0));
+        assert!(shelf.browse.is_choosing_order());
         assert_eq!((shelf.selected, shelf.inserting()), (selected, None));
     }
 
@@ -3076,7 +3048,7 @@ mod tests {
     }
 
     #[test]
-    fn the_last_game_is_resumed_with_its_button_or_picture() {
+    fn the_selected_game_is_started_with_its_button_or_picture() {
         let folder = TestFolder::new();
         let labels = folder.path().join("labels");
         for name in ["a.gb", "b.gb"] {
@@ -3088,17 +3060,191 @@ mod tests {
         let picture = labels::encode(2, 2, &[1, 2, 3, 255].repeat(4)).unwrap();
         for data in [picture, Vec::new()] {
             fs::write(&screen, data).unwrap();
-            let middle = RECENT_HEIGHT / 2.0;
-            for (x, expected) in [(100.0, Some(0)), (250.0, Some(0)), (700.0, None)] {
-                let mut shelf = Shelf::new(folder.path());
-                shelf.load(folder.path()).unwrap();
-                shelf.selected = 1;
-                let context = egui::Context::default();
-                assert_eq!(click(&mut shelf, &context, pos2(x, middle + 20.0)), None);
-                assert_eq!(shelf.inserting(), expected, "{x}");
-                assert_eq!(shelf.cartridges[0].default_name, "b");
+            let middle = FEATURED_HEIGHT / 2.0;
+            for selected in [0, 1] {
+                for (x, starts) in [(100.0, true), (250.0, true), (700.0, false)] {
+                    let mut shelf = Shelf::new(folder.path());
+                    shelf.load(folder.path()).unwrap();
+                    shelf.slot = Slot::default();
+                    shelf.selected = selected;
+                    let context = egui::Context::default();
+                    assert_eq!(click(&mut shelf, &context, pos2(x, middle + 20.0)), None);
+                    let expected = starts.then_some(selected);
+                    assert_eq!(shelf.inserting(), expected, "{x}");
+                }
             }
         }
+    }
+
+    /// 遊んだことがあれば続き、無ければ始める。
+    #[test]
+    fn the_button_tells_what_it_does() {
+        let folder = TestFolder::new();
+        put_games(&folder, ["b.gb".to_owned()]);
+        let mut shelf = played_shelf(&folder, &["a.gb"]);
+        let context = egui::Context::default();
+        let texts = [text!("shelf.continue"), text!("shelf.start")];
+        for (index, expected) in [[true, false], [false, true]].into_iter().enumerate() {
+            shelf.selected = index;
+            let output = settle(&mut shelf, &context, crate::SIZE);
+            let shown = texts.map(|text| text_place(&output, text).is_some());
+            assert_eq!(shown, expected, "{index}");
+        }
+    }
+
+    /// 棚を動かしても、選んでいるものは、上に残る。低いウィンドウでは、棚を見せるために一緒に動く。
+    #[test]
+    fn the_selected_game_stays_at_the_top_if_there_is_room() {
+        for (size, stays) in [(crate::SIZE, true), (crate::MIN_SIZE, false)] {
+            let folder = TestFolder::new();
+            put_games(&folder, (10..60).map(|index| format!("{index}.gb")));
+            let context = egui::Context::default();
+            crate::font::install(&context);
+            let mut shelf = Shelf::default();
+            shelf.load(folder.path()).unwrap();
+            settle(&mut shelf, &context, size);
+            for _ in 0..12 {
+                draw(&mut shelf, &context, &[Button::Down], window(size));
+            }
+            let output = settle(&mut shelf, &context, size);
+            let button = text_place(&output, text!("shelf.start"));
+            assert_eq!(button.is_some_and(|place| place.is_positive()), stays);
+        }
+    }
+
+    /// 差しているカセットは、棚から無くなり、抜くと戻る。
+    #[test]
+    fn an_inserted_cartridge_leaves_the_shelf() {
+        let folder = TestFolder::new();
+        put_games(&folder, ["a.gb", "b.gb", "c.gb"].map(str::to_owned));
+        let context = egui::Context::default();
+        crate::font::install(&context);
+        let mut shelf = Shelf::default();
+        shelf.load(folder.path()).unwrap();
+        // 上に大きく出すものと、見分ける。
+        shelf.selected = 2;
+        // ラベルの名前が、棚に出ているか。
+        let labels = |shelf: &mut Shelf| {
+            let output = settle(shelf, &context, crate::SIZE);
+            ["a", "b"].map(|name| {
+                output.shapes.iter().any(|clipped| {
+                    // 上に大きく出したものと、差し込み口のものは除く。
+                    let clip = clipped.clip_rect;
+                    clip.height() > FEATURED_HEIGHT
+                        && clip.top() > 0.0
+                        && matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == name)
+                })
+            })
+        };
+        assert_eq!(labels(&mut shelf), [true, true]);
+        shelf.slot = Slot::new(Some(0));
+        assert_eq!(labels(&mut shelf), [false, true]);
+        shelf.slot = Slot::new(Some(1));
+        assert_eq!(labels(&mut shelf), [true, false]);
+    }
+
+    /// 棚と差し込み口の両方に見えることが、動いている途中にも、動き終わった瞬間にもない。
+    #[test]
+    fn an_inserted_cartridge_is_never_seen_twice() {
+        let folder = TestFolder::new();
+        put_games(&folder, ["a.gb", "b.gb"].map(str::to_owned));
+        let context = egui::Context::default();
+        crate::font::install(&context);
+        let mut shelf = Shelf::default();
+        shelf.load(folder.path()).unwrap();
+        settle(&mut shelf, &context, crate::SIZE);
+        shelf.selected = 1;
+        shelf.slot.choose(0);
+        for _ in 0..12 {
+            let (_, output) = draw(&mut shelf, &context, &[], window(crate::SIZE));
+            // 差し込み口のものは、画面の上の端から切り抜いて描く。
+            let on_shelf = output.shapes.iter().filter(|clipped| {
+                clipped.clip_rect.top() > 0.0
+                    && matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "a")
+            });
+            assert_eq!(on_shelf.count(), 0);
+            shelf.slot.skip(Duration::from_millis(150));
+        }
+        assert_eq!(shelf.slot.inserted(), Some(0));
+    }
+
+    /// 組のディスクは、差していない分が棚に残り、選んでいれば光る。
+    #[test]
+    fn the_other_discs_of_an_inserted_set_stay() {
+        let folder = TestFolder::new();
+        let mut shelf = shelf_of_discs(&folder, &["A (Disc 1)", "A (Disc 2)", "B"]);
+        let context = egui::Context::default();
+        let count = |shelf: &mut Shelf| {
+            let output = settle(shelf, &context, crate::SIZE);
+            let shapes = output.shapes.iter();
+            // 上に大きく出したものと、下の本体は除く。
+            let list = FEATURED_HEIGHT - 5.0..=crate::SIZE[1] - console::HEIGHT + 5.0;
+            let on_shelf = shapes.filter(|clipped| {
+                let clip = clipped.clip_rect;
+                list.contains(&clip.top()) && list.contains(&clip.bottom())
+            });
+            on_shelf.count()
+        };
+        assert_eq!(shelf.cartridges[0].files.count(), 2);
+        shelf.selected = 1;
+        shelf.slot = Slot::default();
+        let both = count(&mut shelf);
+        shelf.slot = Slot::new(Some(0));
+        let one = count(&mut shelf);
+        assert!(one < both);
+        shelf.selected = 0;
+        assert!(count(&mut shelf) > 0);
+        // 光の分だけ、選んでいないときより多い。
+        shelf.slot = Slot::default();
+        assert!(count(&mut shelf) > one);
+    }
+
+    /// 重ねた画面を出している間は、上のボタンの所を押しても、始まらない。
+    #[test]
+    fn the_button_is_not_used_behind_other_screens() {
+        let folder = TestFolder::new();
+        put_games(&folder, ["a.gb", "b.gb"].map(str::to_owned));
+        let context = egui::Context::default();
+        crate::font::install(&context);
+        let mut shelf = Shelf::default();
+        shelf.load(folder.path()).unwrap();
+        let output = settle(&mut shelf, &context, crate::SIZE);
+        let button = text_place(&output, text!("shelf.start")).unwrap().center();
+        frame(&mut shelf, &context, &[Button::West], &[]);
+        assert!(shelf.details.is_some());
+        click(&mut shelf, &context, button);
+        assert_eq!((shelf.details.is_some(), shelf.inserting()), (false, None));
+        frame(&mut shelf, &context, &[Button::North], &[]);
+        assert!(shelf.is_customizing());
+        click(&mut shelf, &context, button);
+        assert_eq!(shelf.inserting(), None);
+    }
+
+    #[test]
+    fn the_name_under_the_mouse_is_shown() {
+        let folder = TestFolder::new();
+        put_games(&folder, ["a.gb", "b.gb"].map(str::to_owned));
+        let context = egui::Context::default();
+        crate::font::install(&context);
+        let mut shelf = Shelf::default();
+        shelf.load(folder.path()).unwrap();
+        let place = place(&mut shelf, &context, 1);
+        // 札は、カセットの下の端にある。
+        let is_tagged = |shelf: &mut Shelf| {
+            let output = settle(shelf, &context, crate::SIZE);
+            let name = text_place(&output, "b").unwrap();
+            (name.center().y - place.bottom()).abs() < NAME_HEIGHT
+        };
+        assert!(!is_tagged(&mut shelf));
+        frame(
+            &mut shelf,
+            &context,
+            &[],
+            &[Event::PointerMoved(place.center())],
+        );
+        assert!(is_tagged(&mut shelf));
+        frame(&mut shelf, &context, &[], &[Event::PointerGone]);
+        assert!(!is_tagged(&mut shelf));
     }
 
     #[test]
@@ -3139,22 +3285,19 @@ mod tests {
     }
 
     #[test]
-    fn clicked_rows_are_inserted() {
+    fn clicked_cartridges_are_inserted() {
         let folder = TestFolder::new();
         for name in ["a.gb", "b.gb", "c.gb"] {
             fs::write(folder.path().join(name), "").unwrap();
         }
-        for arrangement in [Arrangement::Cards, Arrangement::Rows] {
-            for index in 0..3 {
-                let mut shelf = Shelf::default();
-                shelf.browse.view.arrangement = arrangement;
-                shelf.load(folder.path()).unwrap();
-                let context = egui::Context::default();
-                let at = place(&mut shelf, &context, index).center();
-                assert_eq!(click(&mut shelf, &context, at), None);
-                assert_eq!(shelf.inserting(), Some(index));
-                assert_eq!(shelf.selected, index);
-            }
+        for index in 0..3 {
+            let mut shelf = Shelf::default();
+            shelf.load(folder.path()).unwrap();
+            let context = egui::Context::default();
+            let at = place(&mut shelf, &context, index).center();
+            assert_eq!(click(&mut shelf, &context, at), None);
+            assert_eq!(shelf.inserting(), Some(index));
+            assert_eq!(shelf.selected, index);
         }
     }
 
@@ -3262,21 +3405,6 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_time_does_not_touch_the_date() {
-        let context = egui::Context::default();
-        crate::font::install(&context);
-        let _ = context.run(RawInput::default(), |context| {
-            let painter = context.layer_painter(egui::LayerId::background());
-            let time = layout_time(&painter, (1234 * 60 + 56) * 60).unwrap();
-            assert_eq!(time.text(), "1234 hr 56 min");
-            let font = FontId::proportional(14.0);
-            let date = painter.layout_no_wrap("Dec 28, 2025".to_owned(), font, FAINT);
-            let room = TIME_RIGHT - DATE_RIGHT - date.size().x;
-            assert!(CLOCK_WIDTH + time.size().x < room);
-        });
-    }
-
-    #[test]
     fn an_empty_folder_is_not_a_failure() {
         let folder = TestFolder::new();
         let mut shelf = Shelf::default();
@@ -3353,7 +3481,7 @@ mod tests {
         }
         let expected = [("a", 1), ("SLPS-1", 1), ("SLPS-2", 2)];
         assert_eq!(sets(&shelf), expected);
-        // 棚の行が減っても、同じゲームの見た目を変え続ける。
+        // 棚の数が減っても、同じゲームの見た目を変え続ける。
         assert_eq!(shelf.customizing.as_ref().unwrap().cartridge, 2);
         shelf.load(folder.path()).unwrap();
         assert_eq!(sets(&shelf), expected);
@@ -3525,7 +3653,7 @@ mod tests {
         fs::write(screen, "").unwrap();
         let mut shelf = shelf_of_discs(&folder, &["A", "B", "C"]);
         assert_eq!(sets(&shelf), [("B", 1), ("A", 1), ("C", 1)]);
-        // 最後に遊んだ「B」が「A」の2枚目になると、「つづきから」は無くなる。
+        // 最後に遊んだ「B」が「A」の2枚目になると、差しておくものは無くなる。
         shelf.set_discs(1, vec![game]).unwrap();
         assert_eq!(sets(&shelf), [("A", 2), ("C", 1)]);
         assert_eq!((shelf.selected, shelf.slot.inserted()), (0, None));
@@ -3554,27 +3682,21 @@ mod tests {
     }
 
     #[test]
-    fn stacked_discs_stay_in_the_row() {
+    fn stacked_discs_stay_in_their_place() {
         let folder = TestFolder::new();
         let names = [1, 2, 3, 4, 5].map(|disc| format!("G (Disc {disc})"));
-        let row = Rect::from_min_size(Pos2::ZERO, vec2(600.0, browse::ROW_HEIGHT));
         let card = Rect::from_min_size(Pos2::ZERO, vec2(150.0, browse::CARD_HEIGHT));
         for count in 1..=names.len() {
             let names: Vec<_> = names[..count].iter().map(String::as_str).collect();
             let shelf = shelf_of_discs(&folder, &names);
             let cartridge = &shelf.cartridges[0];
             assert_eq!(cartridge.files.count(), count);
-            let icon = icon_place(row, Arrangement::Rows, cartridge.size(), true);
-            assert_eq!(cartridge.stack(icon).len(), count.min(STACKED));
-            for place in cartridge.stack(icon) {
-                assert!(row.contains_rect(place), "{count}");
-                assert!(place.right() < row.left() + ROW_TEXT_LEFT);
-            }
             for is_selected in [false, true] {
-                let icon = icon_place(card, Arrangement::Cards, cartridge.size(), is_selected);
+                let icon = icon_place(card, cartridge.size(), is_selected);
+                assert_eq!(cartridge.stack(icon).len(), count.min(STACKED));
                 for place in cartridge.stack(icon) {
                     assert!(card.contains_rect(place), "{count}");
-                    // 棚板の手前に書く名前に、重ならない。
+                    // 棚板の手前の面に、重ならない。
                     assert!(place.bottom() < card.bottom() - board::FACE);
                 }
             }

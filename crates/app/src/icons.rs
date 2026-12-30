@@ -8,7 +8,6 @@ pub enum Icon {
     Folder,
     /// ノートパソコン。
     Computer,
-    Clock,
     Play,
     Power,
     Sound,
@@ -23,10 +22,6 @@ pub enum Icon {
     Add,
     Back,
     Search,
-    /// 小さな四角を並べたもの。
-    Cards,
-    /// 横の棒を並べたもの。
-    Rows,
     /// 下向きの三角。
     Down,
     Close,
@@ -69,10 +64,6 @@ impl Icon {
                 let screen = Rect::from_center_size(at([0.0, -0.18]), vec2(2.18, 1.36) * radius);
                 painter.rect_stroke(screen, radius * 0.18, stroke, StrokeKind::Middle);
                 line(&[[-1.45, 0.82], [1.45, 0.82]]);
-            }
-            Self::Clock => {
-                painter.circle_stroke(center, radius, stroke);
-                line(&[[0.0, -0.55], [0.0, 0.0], [0.42, 0.25]]);
             }
             Self::Play => fill(&[[-0.6, -0.85], [0.9, 0.0], [-0.6, 0.85]]),
             Self::Power => {
@@ -136,18 +127,6 @@ impl Icon {
             Self::Search => {
                 painter.circle_stroke(at([-0.2, -0.2]), radius * 0.68, stroke);
                 line(&[[0.3, 0.3], [0.95, 0.95]]);
-            }
-            Self::Cards => {
-                for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
-                    let area = Rect::from_center_size(at([x, y]), Vec2::splat(0.8 * radius));
-                    painter.rect_filled(area, 0.2 * radius, color);
-                }
-            }
-            Self::Rows => {
-                for y in [-0.68, 0.0, 0.68] {
-                    let area = Rect::from_center_size(at([0.0, y]), vec2(1.9, 0.42) * radius);
-                    painter.rect_filled(area, 0.2 * radius, color);
-                }
             }
             Self::Down => fill(&[[-0.9, -0.45], [0.9, -0.45], [0.0, 0.55]]),
             Self::Close => {

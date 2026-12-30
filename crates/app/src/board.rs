@@ -6,8 +6,8 @@ use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Stroke, vec2};
 
 use crate::scenery::{blend, gradient};
 
-/// 板の、手前の面と上の面の高さ。名前は、手前の面に書く。
-pub const FACE: f32 = 36.0;
+/// 板の、手前の面と上の面の高さ。
+pub const FACE: f32 = 9.0;
 const TOP: f32 = 13.0;
 /// 段の下の端から、カセットの下の端までの高さ。
 pub const FLOOR: f32 = FACE + 7.0;
