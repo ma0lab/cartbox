@@ -63,12 +63,7 @@ impl Details {
         about: &About,
     ) -> Option<Change> {
         let when = |time: Option<SystemTime>| time.map(playtime::moment_in_words);
-        let time = match about.playtime {
-            0 => None,
-            seconds => {
-                Some(playtime::in_words(seconds).unwrap_or(text!("playtime.short").to_owned()))
-            }
-        };
+        let time = playtime::total_in_words(about.playtime);
         let lines = [
             (
                 text!("details.played_at"),

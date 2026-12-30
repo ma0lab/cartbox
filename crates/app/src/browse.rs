@@ -19,10 +19,8 @@ use crate::widgets::text_width;
 
 /// 左右の余白。
 pub const MARGIN: f32 = 28.0;
-pub const ROW_HEIGHT: f32 = 96.0;
-const ROW_GAP: f32 = 8.0;
 /// 棚の1段の高さと、横に並べる間隔。段の間は空けない。
-pub const CARD_HEIGHT: f32 = 146.0;
+pub const CARD_HEIGHT: f32 = 122.0;
 const CARD_GAP: f32 = 10.0;
 /// 棚の1つ分の幅の下限。入るだけ横に並べる。
 const CARD_WIDTH: f32 = 150.0;
@@ -74,14 +72,6 @@ const ORDERS: [(Order, popup::Item); 3] = [
     (Order::Playtime, ("browse.playtime", "")),
 ];
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Arrangement {
-    #[default]
-    Cards,
-    Rows,
-}
-
 /// 次に起動したときのために、覚えておくもの。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -90,8 +80,6 @@ pub struct View {
     pub tab: Tab,
     #[serde(deserialize_with = "or_default")]
     pub order: Order,
-    #[serde(deserialize_with = "or_default")]
-    pub arrangement: Arrangement,
 }
 
 /// 並べるゲーム。最後に遊んだ順に渡す。
@@ -144,13 +132,11 @@ impl Browse {
                 shown.sort_by_key(|index| std::cmp::Reverse(items[*index].playtime));
             }
         }
-        // 棚では、機種ごとにまとめ、並べ替えは、その中だけに効かせる。
-        if self.view.arrangement == Arrangement::Cards {
-            shown.sort_by_key(|index| {
-                let id = items[*index].system.id;
-                crate::systems::all().position(|system| system.id == id)
-            });
-        }
+        // 機種ごとにまとめ、並べ替えは、その中だけに効かせる。
+        shown.sort_by_key(|index| {
+            let id = items[*index].system.id;
+            crate::systems::all().position(|system| system.id == id)
+        });
         shown
     }
 
@@ -265,20 +251,6 @@ impl Browse {
                 .position(|(order, _)| *order == self.view.order);
             self.orders = Some(Popup::new(corner, now.unwrap_or(0)));
         }
-
-        for (place, (arrangement, icon, name)) in places.arrangements.into_iter().zip([
-            (Arrangement::Cards, Icon::Cards, text!("browse.as_shelf")),
-            (Arrangement::Rows, Icon::Rows, text!("browse.as_list")),
-        ]) {
-            let place = place.translate(shift);
-            let is_now = self.view.arrangement == arrangement;
-            let response = chip(ui, place, name, is_now);
-            let color = if is_now { TEXT } else { FAINT };
-            icon.draw(&painter, place.center(), 9.0, color);
-            if response.on_hover_text(name).clicked() && is_usable {
-                self.view.arrangement = arrangement;
-            }
-        }
     }
 
     /// 検索のボタンか、文字を打つ欄。
@@ -345,7 +317,6 @@ struct Places {
     tabs: Vec<Rect>,
     search: Rect,
     order: Rect,
-    arrangements: [Rect; 2],
     height: f32,
 }
 
@@ -372,13 +343,12 @@ impl Places {
             ICON_WIDTH
         };
         let order = name_width(browse.order_name()) + ARROW_WIDTH;
-        let widths = [search, order, ICON_WIDTH, ICON_WIDTH];
-        let total = widths.iter().sum::<f32>() + 3.0 * CHIP_GAP;
+        let total = search + CHIP_GAP + order;
         if corner.x > left && corner.x + total > right {
             corner = next_line(corner);
         }
         corner.x = (right - total).max(left);
-        let [search, order, cards, rows] = widths.map(|width| {
+        let [search, order] = [search, order].map(|width| {
             let place = Rect::from_min_size(corner, vec2(width, CHIP_HEIGHT));
             corner.x += width + CHIP_GAP;
             place
@@ -387,7 +357,6 @@ impl Places {
             tabs: places,
             search,
             order,
-            arrangements: [cards, rows],
             height: corner.y + CHIP_HEIGHT + BAR_MARGIN,
         }
     }
@@ -486,38 +455,20 @@ pub struct Grid {
     /// ウィンドウの左の端で、一覧の一番上。
     corner: Pos2,
     width: f32,
-    /// 1つ分の大きさと、間隔。
+    /// 1つ分の大きさ。
     size: Vec2,
-    gap: Vec2,
     lines: Vec<Line>,
     /// 段の端から左右に動くと、となりの段に移る。
     is_wrapped: bool,
 }
 
 impl Grid {
-    /// 縦一列に並べる。
-    pub fn rows(corner: Pos2, width: f32, count: usize) -> Self {
-        let size = vec2(width - 2.0 * MARGIN, ROW_HEIGHT);
-        Self::wrapped(corner, width, size, vec2(0.0, ROW_GAP), 1, count)
-    }
-
     /// 棚に、入りきらなければ下の段へ続けて並べる。
     pub fn cards(corner: Pos2, width: f32, count: usize) -> Self {
         let inside = width - 2.0 * MARGIN;
         let columns = card_columns(inside);
         let size = (inside + CARD_GAP) / columns as f32 - CARD_GAP;
         let size = vec2(size, CARD_HEIGHT);
-        Self::wrapped(corner, width, size, vec2(CARD_GAP, 0.0), columns, count)
-    }
-
-    fn wrapped(
-        corner: Pos2,
-        width: f32,
-        size: Vec2,
-        gap: Vec2,
-        columns: usize,
-        count: usize,
-    ) -> Self {
         let lines = (0..count).step_by(columns).map(|first| Line {
             first,
             count: columns.min(count - first),
@@ -527,7 +478,6 @@ impl Grid {
             corner,
             width,
             size,
-            gap,
             lines: lines.collect(),
             is_wrapped: true,
         }
@@ -567,7 +517,7 @@ impl Grid {
 
     pub fn max_shift(&self, line: usize) -> f32 {
         let count = self.lines[line].count as f32;
-        let content = count * (self.size.x + self.gap.x) - self.gap.x + 2.0 * MARGIN;
+        let content = count * (self.size.x + CARD_GAP) - CARD_GAP + 2.0 * MARGIN;
         // 計算の誤差で、動かせることにならないようにする。
         let hidden = content - self.width;
         if hidden > 0.5 { hidden } else { 0.0 }
@@ -591,18 +541,17 @@ impl Grid {
         let line = self.lines[number];
         let cell = vec2((index - line.first) as f32, number as f32);
         let corner = self.corner + vec2(MARGIN - line.shift, 0.0);
-        Rect::from_min_size(corner + cell * (self.size + self.gap), self.size)
+        Rect::from_min_size(corner + cell * (self.size + vec2(CARD_GAP, 0.0)), self.size)
     }
 
     /// 下の余白を含めた高さ。
     pub fn height(&self) -> f32 {
-        let lines = self.lines.len() as f32;
-        lines * (self.size.y + self.gap.y) - self.gap.y + BOTTOM
+        self.lines.len() as f32 * self.size.y + BOTTOM
     }
 
     /// 段 `line` の、ウィンドウの端から端まで。何も無い段でもよい。
     pub fn board(&self, line: usize) -> Rect {
-        let top = line as f32 * (self.size.y + self.gap.y);
+        let top = line as f32 * self.size.y;
         Rect::from_min_size(self.corner + vec2(0.0, top), vec2(self.width, self.size.y))
     }
 
@@ -625,7 +574,6 @@ impl Grid {
         } else {
             line.first..line.first + line.count
         };
-        let is_wide = self.lines.iter().any(|line| line.count > 1);
         if pressed.is_pressed(Button::Up) {
             number
                 .checked_sub(1)
@@ -636,9 +584,9 @@ impl Grid {
             } else {
                 now
             }
-        } else if pressed.is_pressed(Button::Left) && is_wide {
+        } else if pressed.is_pressed(Button::Left) {
             now.saturating_sub(1).max(range.start)
-        } else if pressed.is_pressed(Button::Right) && is_wide {
+        } else if pressed.is_pressed(Button::Right) {
             (now + 1).min(range.end - 1)
         } else {
             now
@@ -649,7 +597,7 @@ impl Grid {
     fn nearest(&self, line: usize, now: usize) -> usize {
         let line = self.lines[line];
         let left = self.place(now).left() - self.corner.x - MARGIN + line.shift;
-        let column = (left / (self.size.x + self.gap.x)).round().max(0.0) as usize;
+        let column = (left / (self.size.x + CARD_GAP)).round().max(0.0) as usize;
         line.first + column.min(line.count - 1)
     }
 }
@@ -676,7 +624,7 @@ mod tests {
         vec![
             item("ロックマンX5", "ps1", true, 10),
             item("Pocket", "gba", false, 30),
-            item("チョコボレーシング", "ps1", false, 0),
+            item("チョコボレーシング", "ps1", false, 10),
             item("bomber ファンタジーレース", "ps1", false, 30),
             item("逆転", "gba", true, 5),
             item("はじめの一歩", "gb", false, 0),
@@ -726,21 +674,25 @@ mod tests {
     #[test]
     fn games_are_sorted_by_name_or_time() {
         let mut browse = Browse::default();
-        browse.view.arrangement = Arrangement::Rows;
+        // 機種の順に並べ、その中だけを並べ替える。
         let expected = [
-            "bomber ファンタジーレース",
-            "Pocket",
-            "チョコボレーシング",
             "はじめの一歩",
-            "ロックマンX5",
+            "Pocket",
             "逆転",
+            "bomber ファンタジーレース",
+            "チョコボレーシング",
+            "ロックマンX5",
         ];
         assert_eq!(shown(&browse), expected);
         // 同じ時間のものは、最後に遊んだ順のままにする。
         browse.view.order = Order::Playtime;
         assert_eq!(
-            shown(&browse)[..3],
-            ["Pocket", "bomber ファンタジーレース", "ロックマンX5"]
+            shown(&browse)[3..],
+            [
+                "bomber ファンタジーレース",
+                "ロックマンX5",
+                "チョコボレーシング"
+            ]
         );
     }
 
@@ -882,9 +834,6 @@ mod tests {
             let next = grid.next(now, Buttons::from_iter([button]));
             assert_eq!(next, expected, "{now} {button:?}");
         }
-        let rows = Grid::rows(Pos2::ZERO, 820.0, 3);
-        assert_eq!(rows.next(1, Buttons::from_iter([Button::Right])), 1);
-        assert_eq!(rows.next(1, Buttons::from_iter([Button::Down])), 2);
         let empty = Grid::cards(Pos2::ZERO, 820.0, 0);
         assert_eq!(empty.next(0, Buttons::from_iter([Button::Down])), 0);
     }
@@ -935,16 +884,14 @@ mod tests {
     #[test]
     fn places_do_not_overlap_in_any_window() {
         for width in [crate::MIN_SIZE[0], crate::SIZE[0], 2000.0] {
-            for grid in [Grid::cards, Grid::rows] {
-                let grid = grid(Pos2::ZERO, width, 7);
-                let list = Rect::from_min_size(Pos2::ZERO, vec2(width, grid.height()));
-                let places: Vec<_> = (0..7).map(|index| grid.place(index)).collect();
-                for (index, place) in places.iter().enumerate() {
-                    assert!(list.contains_rect(*place), "{width}");
-                    let mut others = places[..index].iter();
-                    // 棚の段は、すき間なく続く。
-                    assert!(others.all(|other| !other.shrink(0.1).intersects(*place)));
-                }
+            let grid = Grid::cards(Pos2::ZERO, width, 7);
+            let list = Rect::from_min_size(Pos2::ZERO, vec2(width, grid.height()));
+            let places: Vec<_> = (0..7).map(|index| grid.place(index)).collect();
+            for (index, place) in places.iter().enumerate() {
+                assert!(list.contains_rect(*place), "{width}");
+                let mut others = places[..index].iter();
+                // 棚の段は、すき間なく続く。
+                assert!(others.all(|other| !other.shrink(0.1).intersects(*place)));
             }
         }
     }
@@ -962,7 +909,7 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].bottom() == pair[1].top())
         );
-        assert_eq!(boards.len(), 4);
+        assert_eq!(boards.len(), 5);
         assert_eq!((boards[0].left(), boards[0].right()), (0.0, 820.0));
     }
 
@@ -981,7 +928,6 @@ mod tests {
                         let places = Places::new(&painter, width, &tabs(&items()), &browse);
                         let mut all = places.tabs.clone();
                         all.extend([places.search, places.order]);
-                        all.extend(places.arrangements);
                         let bar = Rect::from_min_size(Pos2::ZERO, vec2(width, places.height));
                         for (index, place) in all.iter().enumerate() {
                             assert!(bar.contains_rect(*place), "{width} {query:?} {order:?}");

@@ -138,7 +138,7 @@ pub fn or_default<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browse::{Arrangement, Order, Tab};
+    use crate::browse::{Order, Tab};
     use cartbox_core_api::Button;
     use cartbox_test_support::TestFolder;
 
@@ -175,7 +175,6 @@ mod tests {
             shelf: View {
                 tab: Tab::System("gba".to_owned()),
                 order: Order::Name,
-                arrangement: Arrangement::Rows,
             },
         };
         settings.gamepad.assign(Button::East, Button::South);
@@ -214,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_arrangements_do_not_reset_other_settings() {
+    fn unknown_views_do_not_reset_other_settings() {
         let folder = TestFolder::new();
         let path = folder.path().join("settings.json");
         let mut expected = Settings {
@@ -223,18 +222,16 @@ mod tests {
         };
         expected.gamepad.assign(Button::East, Button::South);
         let mut saved = serde_json::to_value(&expected).unwrap();
-        for (shelf, arrangement) in [
-            (r#"{"order":"new","arrangement":"rows"}"#, Arrangement::Rows),
-            (
-                r#"{"tab":{"new":1},"arrangement":"rows"}"#,
-                Arrangement::Rows,
-            ),
-            (r#"{"arrangement":"new"}"#, Arrangement::Cards),
-            ("1", Arrangement::Cards),
+        for (shelf, order) in [
+            (r#"{"order":"new"}"#, Order::Name),
+            (r#"{"tab":{"new":1},"order":"recent"}"#, Order::Recent),
+            // 前の版には、縦一列の並べ方があった。
+            (r#"{"order":"recent","arrangement":"rows"}"#, Order::Recent),
+            ("1", Order::Name),
         ] {
             saved["shelf"] = serde_json::from_str(shelf).unwrap();
             fs::write(&path, saved.to_string()).unwrap();
-            expected.shelf.arrangement = arrangement;
+            expected.shelf.order = order;
             assert_eq!(Settings::load(&path), expected, "{shelf}");
         }
     }

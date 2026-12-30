@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-/// 前のカセットを、口から引き抜く時間と、一覧の行へ戻す時間。
+/// 前のカセットを、口から引き抜く時間と、棚の場所へ戻す時間。
 pub const RISE: Duration = Duration::from_millis(230);
 pub const RETURN: Duration = Duration::from_millis(270);
 /// 新しいカセットが、口の上まで来る時間と、中へ下りる時間。
@@ -36,9 +36,9 @@ pub enum Step {
     Resting,
     /// 口から上へ抜ける。
     Rising(f32),
-    /// 口の上から、一覧の行へ戻る。
+    /// 口の上から、棚の場所へ戻る。
     Returning(f32),
-    /// 一覧の行から、口の上へ来る。
+    /// 棚の場所から、口の上へ来る。
     Coming(f32),
     /// 口の中へ下りる。
     Sinking(f32),
@@ -126,6 +126,12 @@ impl Slot {
             elapsed -= duration;
         }
         None
+    }
+
+    /// 一覧から出ているカセット。動き終わって、まだ [`Slot::advance`] で片付けていないときも含む。
+    pub fn away(&self) -> Option<usize> {
+        let moving = self.motion.as_ref().map(|motion| motion.cartridge);
+        self.step().map(|(cartridge, _)| cartridge).or(moving)
     }
 
     /// 終わった動きを片付ける。電源を入れて暗くなりきったら、始めるカセットを返す。

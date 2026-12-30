@@ -11,7 +11,7 @@ use crate::records::Records;
 pub type Playtimes = Records<u64>;
 
 /// 画面に出す言い方。1分に満たなければ `None`。
-pub fn in_words(seconds: u64) -> Option<String> {
+fn in_words(seconds: u64) -> Option<String> {
     let minutes = seconds / 60;
     match (minutes / 60, minutes % 60) {
         (0, 0) => None,
@@ -19,6 +19,12 @@ pub fn in_words(seconds: u64) -> Option<String> {
         (hours, 0) => Some(text!("playtime.hours", hours = hours)),
         (hours, minutes) => Some(text!("playtime.both", hours = hours, minutes = minutes)),
     }
+}
+
+/// 1分に満たないことも伝える言い方。遊んでいなければ `None`。
+pub fn total_in_words(seconds: u64) -> Option<String> {
+    let short = || text!("playtime.short").to_owned();
+    (seconds > 0).then(|| in_words(seconds).unwrap_or_else(short))
 }
 
 /// 今日から見た、日付の言い方。
