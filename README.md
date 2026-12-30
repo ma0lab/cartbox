@@ -8,11 +8,18 @@ When it dies, your adventures and the party you raised go with it.
 cartbox is an emulator for rescuing those saves before that happens, so you can keep on playing.
 Made by one game lover, for game lovers.
 
-- Pick up right where your dumped save left off
-- In-game saves are written to disk automatically
-- A backup is kept every time your save changes
+## Features
 
-The app speaks English and Japanese. It starts in your system's language, and you can change it in Settings.
+- A shelf that lines up your cartridges and discs
+- Pick a game to see your last screen and play time, then jump back in with one click
+- Your own labels, names and cartridge colors
+- Favorites and search
+- Works with saves dumped from your own cartridges
+- A dated backup every time your save changes, on another disk if you like
+- Clock cartridges, Game Boy tilt cartridges, and multi-disc PlayStation games
+- Xbox controllers, with button remapping
+- Built-in BIOS, so you don't need the original
+- English and Japanese
 
 ## Supported systems
 
