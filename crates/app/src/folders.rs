@@ -1,11 +1,16 @@
 //! アプリのデータの置き場。
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// このアプリのデータの置き場。
 pub fn app() -> Option<PathBuf> {
     Some(data()?.join("cartbox"))
+}
+
+/// このアプリのデータの置き場 `data` の中の、全機種のセーブのフォルダ。
+pub fn saves(data: &Path) -> PathBuf {
+    data.join("saves")
 }
 
 fn data() -> Option<PathBuf> {

@@ -6,11 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use cartbox_core_api::Frame;
+use cartbox_library::write_with_folder;
 use eframe::egui::ColorImage;
 use image::imageops::{FilterType, resize};
 use image::{ImageBuffer, Rgba, RgbaImage};
-
-use crate::settings;
 
 /// これより大きい画像は、自分で作ったものではない。
 const MAX_SIZE: usize = 4096;
@@ -47,7 +46,7 @@ pub fn save(path: &Path, frame: Frame<'_>) -> io::Result<()> {
     let stretched = stretched(frame);
     let frame = stretched.as_ref().map_or(frame, self::frame);
     let data = encode(frame.width as u32, frame.height as u32, frame.pixels)?;
-    settings::write(path, &data)
+    write_with_folder(path, &data)
 }
 
 /// ドットが正方形でない画面を、見えるとおりの形に広げたもの。正方形なら `None`。

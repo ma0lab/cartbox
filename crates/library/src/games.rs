@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use crate::backups::FOLDER;
+
 /// 中を探す深さ。間違えて大きなフォルダを選んでも、いつまでも探し続けないようにする。
 const MAX_DEPTH: usize = 5;
 
@@ -34,8 +36,8 @@ fn collect(
     folders: &mut Vec<(PathBuf, usize)>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(folder)?.flatten() {
-        // 「.」で始まるものは、OS が作る見えないファイル。
-        if entry.file_name().to_string_lossy().starts_with('.') {
+        // 「.」で始まるものは、OS が作る見えないファイル。バックアップの中には、ゲームは無い。
+        if entry.file_name().to_string_lossy().starts_with('.') || entry.file_name() == FOLDER {
             continue;
         }
         let Ok(kind) = entry.file_type() else {

@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use cartbox_library::write_with_folder;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::{labels, settings};
+use crate::labels;
 
 #[derive(Debug, Default)]
 pub struct Records<T> {
@@ -48,7 +49,7 @@ impl<T: Clone + Default + PartialEq + Serialize + DeserializeOwned> Records<T> {
             self.records.insert(id, record);
         }
         match &self.path {
-            Some(path) => settings::write(path, &serde_json::to_vec_pretty(&self.records)?),
+            Some(path) => write_with_folder(path, &serde_json::to_vec_pretty(&self.records)?),
             None => Ok(()),
         }
     }

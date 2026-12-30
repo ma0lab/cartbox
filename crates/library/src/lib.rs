@@ -6,9 +6,11 @@ mod error;
 mod games;
 mod saves;
 
+pub use backups::BackupPlace;
 pub use discs::{DiscError, DiscImage};
 pub use error::Error;
 pub use games::{find_games, name_order};
 pub use saves::{
-    Changes, GAMES_FOLDER, SAVES_FOLDER, Saves, backup_folder, saved_at, write_atomically,
+    Changes, GAMES_FOLDER, GamePlace, Places, SAVES_FOLDER, Saves, content_number,
+    write_atomically, write_with_folder,
 };

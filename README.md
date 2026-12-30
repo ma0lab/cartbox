@@ -67,10 +67,12 @@ Press Esc for the menu, F for full screen, and 9 / 0 / M for volume and mute.
 
 ## Saves
 
-Saves are plain `.sav` files next to your games.
-If your folder has a `games` folder inside, they go into a matching `saves` folder instead.
+Saves are plain `.sav` files, kept in `~/Library/Application Support/cartbox/saves/`.
+To carry on from a save you dumped, put it next to its game before you first play it. cartbox copies it in and never changes the original.
+Give it the game's name: `<game>.sav`, or `<game>.memcard1.sav` for PlayStation.
 
-Backups are in `~/Library/Application Support/cartbox/backups/`.
+Every time your save changes, a dated copy goes into a `cartbox-backups` folder where your games are.
+If that disk isn't connected, backups wait on your computer and are copied over once it is.
 
 ## Development
 
