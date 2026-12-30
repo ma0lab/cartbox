@@ -8,6 +8,7 @@ use std::io::BufReader;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 use std::{env, fs, process, thread};
 
 pub use disc::TestDisc;
@@ -55,6 +56,24 @@ pub fn testdata(system: &str, path: &str) -> PathBuf {
         path.display()
     );
     path
+}
+
+/// `step` が何かを返すまで、くり返す。
+pub fn wait_for<T>(mut step: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..10_000 {
+        if let Some(result) = step() {
+            return result;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    panic!("終わらない");
+}
+
+/// 読む側が、書く側の開くまで止まるファイルを作る。応答しないディスクの代わりに使う。
+#[cfg(unix)]
+pub fn make_pipe(path: &Path) {
+    let made = process::Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(made.success());
 }
 
 /// `folder` にあるものを、名前の順に返す。

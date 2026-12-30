@@ -9,7 +9,7 @@ use cartbox_core_api::{CARTRIDGE_SAVE, Core};
 use chrono::{Local, NaiveDateTime};
 
 use crate::Error;
-use crate::backups::Backups;
+use crate::backups::{BackupPlace, Backups, Failure};
 
 /// ゲームの書き込みが、これだけ止まったら保存する。書いている途中の状態を残さないため。
 const QUIET: Duration = Duration::from_secs(1);
@@ -17,10 +17,127 @@ const QUIET: Duration = Duration::from_secs(1);
 /// 保存に失敗したときも、新しい書き込みが無ければ、これだけ待ってやり直す。
 const LONGEST: Duration = Duration::from_secs(10);
 
-/// 置き場の中の、ゲームのフォルダの名前。
+/// ゲームとセーブを分けて置いてあるときの、ゲームのフォルダの名前。
 pub const GAMES_FOLDER: &str = "games";
-/// 置き場の中の、セーブのフォルダの名前。
+/// ゲームとセーブを分けて置いてあるときの、セーブのフォルダの名前。
 pub const SAVES_FOLDER: &str = "saves";
+
+/// セーブとバックアップの置き場。
+#[derive(Debug, Clone)]
+pub struct Places {
+    /// 全機種のセーブのフォルダ。
+    pub saves: PathBuf,
+    pub backups: BackupPlace,
+}
+
+/// ゲーム1本の場所。セーブは、機種と、ゲームの置き場の中の場所と名前で見分ける。
+///
+/// 置き場ごとほかのディスクに移しても、吸い出し直しても、続きから遊べる。
+#[derive(Debug, Clone, Copy)]
+pub struct GamePlace<'a> {
+    /// 機種のID。
+    pub system: &'a str,
+    /// ゲームの置き場。
+    pub root: Option<&'a Path>,
+    pub file: &'a Path,
+}
+
+impl GamePlace<'_> {
+    /// バックアップの置き場の中の、このゲームのフォルダ。
+    /// `number` は、同じ名前のゲームと見分けるための、中身の番号（[`content_number`]）。
+    pub fn backup_folder(&self, number: u32) -> PathBuf {
+        Path::new(self.system).join(self.numbered_name(number))
+    }
+
+    /// `ゲーム [cbf43926]` の形の名前。
+    fn numbered_name(&self, number: u32) -> String {
+        let stem = self.file.file_stem().unwrap_or_default();
+        format!("{} [{number:08x}]", stem.to_string_lossy())
+    }
+
+    /// 全機種のセーブのフォルダ `saves` の中の、このゲームのセーブ。
+    ///
+    /// `games` の中と外は、同じ場所とみなす。ゲームを `games` に移しても、続きから遊べる。
+    fn own_save(&self, saves: &Path, id: &str) -> PathBuf {
+        match self.inside_games().or_else(|| self.inside(self.root?)) {
+            Some(inside) => {
+                let folder = saves.join(self.system).join(inside);
+                folder.join(self.save_name(id))
+            }
+            None => self.apart_save(saves, id),
+        }
+    }
+
+    /// 置き場の外にあるときのセーブ。同じ名前のゲームとは、ファイルの場所の番号で分ける。
+    fn apart_save(&self, saves: &Path, id: &str) -> PathBuf {
+        let folder = self.folder().unwrap_or_default();
+        let path = folder.join(self.file.file_name().unwrap_or_default());
+        let name = self.numbered_name(content_number(path.as_os_str().as_encoded_bytes()));
+        let name = format!("{name}.{}", extension(id));
+        saves.join(self.system).join(name)
+    }
+
+    /// まだ [`GamePlace::own_save`] が無いときに、セーブを探す場所。先にあるものを優先する。
+    ///
+    /// 置き場を選ぶ前に遊んでいれば、そのセーブ。
+    /// ゲームの置き場の `games/<機種>/` にあるゲームでは、`saves/<機種>/` を先に見る。
+    /// どこにあるゲームでも、ゲームの隣を見る。
+    fn earlier_saves(&self, saves: &Path, id: &str) -> Vec<PathBuf> {
+        let dumped = self.inside_games().zip(self.root).map(|(inside, root)| {
+            let folder = root.join(SAVES_FOLDER).join(inside);
+            folder.join(self.save_name(id))
+        });
+        let beside = self.file.with_extension(extension(id));
+        let paths = [Some(self.apart_save(saves, id)), dumped, Some(beside)];
+        paths.into_iter().flatten().collect()
+    }
+
+    /// `ids` のセーブを、最後に保存した時刻。1つも無ければ `None`。`saves` は全機種のセーブのフォルダ。
+    pub fn saved_at(&self, saves: &Path, ids: &[&str]) -> Option<SystemTime> {
+        let time = |path: PathBuf| fs::metadata(path).ok()?.modified().ok();
+        let times = ids.iter().filter_map(|id| {
+            let own = time(self.own_save(saves, id));
+            own.or_else(|| self.earlier_saves(saves, id).into_iter().find_map(time))
+        });
+        times.max()
+    }
+
+    fn save_name(&self, id: &str) -> PathBuf {
+        let name = Path::new(self.file.file_name().unwrap_or_default());
+        name.with_extension(extension(id))
+    }
+
+    /// ゲームとセーブを分けて置いてあるときの、ゲームのフォルダの中の場所。
+    fn inside_games(&self) -> Option<PathBuf> {
+        self.inside(&self.root?.join(GAMES_FOLDER))
+    }
+
+    /// ゲームのあるフォルダの、`top` の中の場所。外にあれば `None`。
+    fn inside(&self, top: &Path) -> Option<PathBuf> {
+        let folder = self.folder()?;
+        let inside = folder.strip_prefix(fs::canonicalize(top).ok()?).ok()?;
+        Some(inside.to_owned())
+    }
+
+    /// ゲームのあるフォルダ。同じゲームを、ほかの書き方の場所で開いても、同じ答えにする。
+    fn folder(&self) -> Option<PathBuf> {
+        let file = std::path::absolute(self.file).ok()?;
+        fs::canonicalize(file.parent()?).ok()
+    }
+}
+
+/// 中身で見分けるための番号。
+pub fn content_number(data: &[u8]) -> u32 {
+    crc32fast::hash(data)
+}
+
+/// セーブのファイルの拡張子。カセットのセーブは、ほかのエミュレーターや吸い出し機と同じ `sav` にする。
+fn extension(id: &str) -> String {
+    match id {
+        CARTRIDGE_SAVE => "sav".to_owned(),
+        id => format!("{id}.sav"),
+    }
+}
 
 /// 遊んでいるゲームの、すべてのセーブ。
 pub struct Saves {
@@ -30,11 +147,12 @@ pub struct Saves {
 struct Entry {
     id: &'static str,
     path: PathBuf,
-    /// 保存するときに、無ければ作るフォルダ。
-    folder: Option<SaveFolder>,
     backups: Backups,
-    /// バックアップにもあると分かっている中身。
+    /// 起動中にバックアップへ残した、最後の中身。
+    /// 選んだ場所に写し終わると、手元には残らないので、ここで覚えておく。
     backed_up: Option<Vec<u8>>,
+    /// バックアップにもあると分かっている、上書きされる中身。
+    replaced: Option<Vec<u8>>,
     revision: u64,
     pending: Option<Pending>,
 }
@@ -58,44 +176,39 @@ struct Pending {
     failed: Option<Vec<u8>>,
 }
 
-/// ゲーム1本分のバックアップの置き場。同じ名前の別のゲームと混ざらないよう、中身の番号を付ける。
-pub fn backup_folder(root: &Path, system: &str, game: &Path, data: &[u8]) -> PathBuf {
-    let stem = game.file_stem().unwrap_or_default().to_string_lossy();
-    let checksum = crc32fast::hash(data);
-    root.join(system).join(format!("{stem} [{checksum:08x}]"))
-}
-
 impl Saves {
-    /// ゲームのセーブを読み込む。無ければ、最初から始める。`root` は、ゲームの置き場。
+    /// ゲームのセーブを読み込む。無ければ、最初から始める。
+    /// `backups` は、バックアップの置き場の中の、ゲームのフォルダ（[`GamePlace::backup_folder`]）。
     ///
-    /// 使えないセーブがあるときは失敗する。そのまま遊ぶと、上書きしてしまうため。
+    /// 置き場にまだ無く、ゲームの隣などにあれば、写してから使う。元のファイルは変えない。
+    /// 使えないセーブがあるときは失敗する。そのまま遊ぶと、続きから始められないことに気づけないため。
     pub fn open(
         core: &mut dyn Core,
-        root: Option<&Path>,
-        game: &Path,
+        places: &Places,
+        game: GamePlace<'_>,
         backups: &Path,
     ) -> Result<Self, Error> {
-        let folder = root.and_then(|root| SaveFolder::new(root, game));
-        if let Some(folder) = &folder {
-            folder.check()?;
-        }
         let mut entries = Vec::new();
         for info in core.saves() {
-            let path = save_path(folder.as_ref(), game, info.id);
-            let folder = folder
-                .clone()
-                .filter(|folder| path.starts_with(&folder.path));
-            let path = follow_link(path)?;
-            if let Some(data) = read(&path).map_err(|error| Error::Read(path.clone(), error))? {
-                core.load_save(info.id, &data)
-                    .map_err(|error| Error::Load(path.clone(), error))?;
+            let own = game.own_save(&places.saves, info.id);
+            refuse_broken_links(&places.saves, &own)?;
+            let path = follow_link(own)?;
+            let load = |core: &mut dyn Core, path: &Path, data: &[u8]| {
+                let loaded = core.load_save(info.id, data);
+                loaded.map_err(|error| Error::Load(path.to_owned(), error))
+            };
+            if let Some(data) = read_save(&path)? {
+                load(core, &path, &data)?;
+            } else if let Some((from, data)) = earlier_save(game, &places.saves, info.id)? {
+                load(core, &from, &data)?;
+                copy_in(&from, &path, &data).map_err(|error| Error::Write(path.clone(), error))?;
             }
             entries.push(Entry {
                 id: info.id,
                 path,
-                folder,
-                backups: Backups::new(backups.join(info.id)),
+                backups: Backups::new(places.backups.clone(), backups.join(info.id)),
                 backed_up: None,
+                replaced: None,
                 revision: info.revision,
                 pending: None,
             });
@@ -192,25 +305,26 @@ impl Entry {
             return Ok(());
         }
         if let Some(current) = current {
-            self.back_up_current(&current, now)
-                .map_err(|error| Error::Backup(self.backups.folder().to_owned(), error))?;
+            self.back_up_current(current, now)
+                .map_err(|(folder, error)| Error::Backup(folder, error))?;
         }
         let backed_up = self.back_up_new(data, now);
-        let created = self.folder.as_ref().map_or(Ok(()), SaveFolder::create);
-        created
-            .and_then(|()| write_atomically(&self.path, data))
+        write_with_folder(&self.path, data)
             .map_err(|error| Error::Write(self.path.clone(), error))?;
-        backed_up.map_err(|error| Error::BackupCopy(self.backups.folder().to_owned(), error))
+        backed_up.map_err(|(folder, error)| Error::BackupCopy(folder, error))
     }
 
-    fn back_up_current(&self, current: &[u8], now: NaiveDateTime) -> io::Result<()> {
-        if self.backed_up.as_deref() != Some(current) && !self.backups.contains(current, now) {
-            self.backups.add(current, now)?;
+    fn back_up_current(&mut self, current: Vec<u8>, now: NaiveDateTime) -> Result<(), Failure> {
+        let known = [&self.backed_up, &self.replaced];
+        let is_known = known.iter().any(|data| data.as_ref() == Some(&current));
+        if !is_known && !self.backups.contains(&current, now) {
+            self.backups.add(&current, now)?;
         }
+        self.replaced = Some(current);
         Ok(())
     }
 
-    fn back_up_new(&mut self, data: &[u8], now: NaiveDateTime) -> io::Result<()> {
+    fn back_up_new(&mut self, data: &[u8], now: NaiveDateTime) -> Result<(), Failure> {
         // 保存だけに失敗して、やり直すときは、もう残っている。
         if self.backed_up.as_deref() != Some(data) {
             self.backups.add(data, now)?;
@@ -220,78 +334,48 @@ impl Entry {
     }
 }
 
-/// ゲームと別にした、セーブのフォルダ。
-#[derive(Clone)]
-struct SaveFolder {
-    /// ゲームの置き場。
-    root: PathBuf,
-    path: PathBuf,
+/// ほかの場所の `from` にあったセーブを、置き場の `path` に写す。最後に保存した時刻も引き継ぐ。
+fn copy_in(from: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
+    write_with_folder(path, data)?;
+    // 時刻は、棚に出すだけなので、引き継げなくてもよい。
+    if let Ok(time) = fs::metadata(from).and_then(|file| file.modified())
+        && let Ok(file) = File::options().write(true).open(path)
+    {
+        let _ = file.set_modified(time);
+    }
+    Ok(())
 }
 
-impl SaveFolder {
-    /// 置き場 `root` の `games/<機種>/` にあるゲームのセーブは、`saves/<機種>/` に置く。
-    /// ほかの所にあるゲームでは `None`。
-    fn new(root: &Path, game: &Path) -> Option<Self> {
-        // 同じゲームを、ほかの書き方の場所で開いても、同じ答えにする。
-        let game = std::path::absolute(game).ok()?;
-        let folder = fs::canonicalize(game.parent()?).ok()?;
-        let games = fs::canonicalize(root.join(GAMES_FOLDER)).ok()?;
-        let inside = folder.strip_prefix(games).ok()?;
-        Some(Self {
-            root: root.to_owned(),
-            path: root.join(SAVES_FOLDER).join(inside),
-        })
-    }
-
-    /// リンク先の無いフォルダを、まだセーブが無いのと間違えない。最初から始めて、上書きしてしまうため。
-    fn check(&self) -> Result<(), Error> {
-        let folders = self.path.ancestors();
-        let mut folders = folders.take_while(|folder| *folder != self.root);
-        match folders.find(|folder| folder.is_symlink() && !folder.is_dir()) {
-            Some(folder) => {
-                let error = io::Error::from(io::ErrorKind::NotFound);
-                Err(Error::Read(folder.to_owned(), error))
-            }
-            None => Ok(()),
+/// 写して使うセーブの、場所と中身。吸い出したセーブや、ほかのエミュレーターのセーブなど。
+fn earlier_save(
+    game: GamePlace<'_>,
+    saves: &Path,
+    id: &str,
+) -> Result<Option<(PathBuf, Vec<u8>)>, Error> {
+    for path in game.earlier_saves(saves, id) {
+        if let Some(root) = game.root {
+            refuse_broken_links(&root.join(SAVES_FOLDER), &path)?;
+        }
+        let path = follow_link(path)?;
+        if let Some(data) = read_save(&path)? {
+            return Ok(Some((path, data)));
         }
     }
+    Ok(None)
+}
 
-    /// 置き場が残っているときだけ作る。外したディスクの場所に、作り直さないため。
-    fn create(&self) -> io::Result<()> {
-        if self.root.join(GAMES_FOLDER).is_dir() {
-            fs::create_dir_all(&self.path)?;
+/// `top` から、その中の `path` までのフォルダに、リンク先の無いリンクがあれば失敗する。
+/// セーブが無いのと間違えると、最初から始まり、続きに気づけないため。
+fn refuse_broken_links(top: &Path, path: &Path) -> Result<(), Error> {
+    let folders = path.ancestors().skip(1);
+    let mut folders = folders.take_while(|folder| folder.starts_with(top));
+    match folders.find(|folder| folder.is_symlink() && !folder.exists()) {
+        Some(link) => {
+            let error = io::Error::from(io::ErrorKind::NotFound);
+            Err(Error::Read(link.to_owned(), error))
         }
-        Ok(())
+        None => Ok(()),
     }
-}
-
-/// カセットのセーブは `<ゲーム>.sav`。ほかのエミュレーターや吸い出し機と同じ形にする。
-///
-/// `folder` があれば、その中に置く。前からゲームの隣にあるものは、そのまま使う。
-fn save_path(folder: Option<&SaveFolder>, game: &Path, id: &str) -> PathBuf {
-    let beside = match id {
-        CARTRIDGE_SAVE => game.with_extension("sav"),
-        id => game.with_extension(format!("{id}.sav")),
-    };
-    let apart = folder.and_then(|folder| Some(folder.path.join(beside.file_name()?)));
-    match apart {
-        Some(apart) if is_there(&apart) || !is_there(&beside) => apart,
-        _ => beside,
-    }
-}
-
-/// 確かめられないときは、あるとみなす。読むときに失敗して、知らせる。
-fn is_there(path: &Path) -> bool {
-    !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
-}
-
-/// `ids` のセーブを、最後に保存した時刻。1つも無ければ `None`。`root` は、ゲームの置き場。
-pub fn saved_at(root: Option<&Path>, game: &Path, ids: &[&str]) -> Option<SystemTime> {
-    let folder = root.and_then(|root| SaveFolder::new(root, game));
-    let saves = ids
-        .iter()
-        .map(|id| fs::metadata(save_path(folder.as_ref(), game, id)));
-    saves.filter_map(|save| save.ok()?.modified().ok()).max()
 }
 
 /// リンクのときは、リンク先を返す。保存で、リンクを普通のファイルに変えないため。
@@ -300,6 +384,10 @@ fn follow_link(path: PathBuf) -> Result<PathBuf, Error> {
         return Ok(path);
     }
     fs::canonicalize(&path).map_err(|error| Error::Read(path, error))
+}
+
+fn read_save(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    read(path).map_err(|error| Error::Read(path.to_owned(), error))
 }
 
 /// ファイルが無いときは `None`。
@@ -311,9 +399,17 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// 置き場のフォルダが無ければ、作ってから [`write_atomically`] で書く。
+pub fn write_with_folder(path: &Path, data: &[u8]) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    write_atomically(path, data)
+}
+
 /// 途中で止まっても、前の中身か新しい中身のどちらかが残る。
 ///
-/// フォルダは作らない。消えたゲームのフォルダを、セーブの保存で作り直さないため。
+/// フォルダは作らない。
 pub fn write_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
@@ -403,6 +499,17 @@ mod tests {
         }
     }
 
+    /// ゲームの中身の番号。
+    const NUMBER: u32 = 0xCBF4_3926;
+
+    fn place<'a>(root: Option<&'a Path>, file: &'a Path) -> GamePlace<'a> {
+        GamePlace {
+            system: "gb",
+            root,
+            file,
+        }
+    }
+
     struct Files {
         folder: TestFolder,
     }
@@ -414,37 +521,87 @@ mod tests {
             }
         }
 
+        fn path(&self, name: &str) -> PathBuf {
+            self.folder.path().join(name)
+        }
+
         fn save(&self) -> PathBuf {
-            self.folder.path().join("ゲーム.sav")
+            self.path("data/saves/gb/ゲーム.sav")
+        }
+
+        /// 前から残っているセーブを作る。
+        fn put_save(&self, data: &[u8]) {
+            self.make_save_folder();
+            fs::write(self.save(), data).unwrap();
+        }
+
+        fn make_save_folder(&self) {
+            fs::create_dir_all(self.save().parent().unwrap()).unwrap();
         }
 
         fn backups(&self) -> PathBuf {
-            self.folder.path().join("backups")
+            self.path("data/backups/gb/ゲーム [cbf43926]/cartridge")
+        }
+
+        fn places(&self) -> Places {
+            Places {
+                saves: self.path("data/saves"),
+                backups: BackupPlace::new(self.path("data/backups"), None),
+            }
         }
 
         fn open(&self, core: &mut Game) -> Result<Saves, Error> {
-            self.open_game(core, None, "ゲーム.gb")
+            self.open_game(core, "", "ゲーム.gb")
         }
 
-        fn open_game(
-            &self,
-            core: &mut Game,
-            root: Option<&Path>,
-            game: &str,
-        ) -> Result<Saves, Error> {
-            Saves::open(core, root, &self.folder.path().join(game), &self.backups())
+        /// `root` は、ゲームの置き場。
+        fn open_game(&self, core: &mut Game, root: &str, file: &str) -> Result<Saves, Error> {
+            let (root, file) = (self.path(root), self.path(file));
+            let game = place(Some(&root), &file);
+            Saves::open(core, &self.places(), game, &game.backup_folder(NUMBER))
+        }
+
+        /// 選んだ場所「外付け」にも、バックアップを写す置き場。
+        fn places_with_chosen(&self) -> Places {
+            let chosen = Some(self.path("外付け"));
+            Places {
+                backups: BackupPlace::new(self.path("data/backups"), chosen),
+                ..self.places()
+            }
+        }
+
+        /// 遊び始めて、`save` を書いて保存する。
+        fn play(&self, places: &Places, save: [u8; 2]) {
+            let (root, file) = (self.path(""), self.path("ゲーム.gb"));
+            let game = place(Some(&root), &file);
+            let mut core = Game::default();
+            let backups = game.backup_folder(NUMBER);
+            let mut saves = Saves::open(&mut core, places, game, &backups).unwrap();
+            core.write(save);
+            saves.flush(&core, Instant::now()).unwrap();
+        }
+
+        /// 選んだ場所に写したバックアップの中身。古い順。
+        fn sent(&self) -> Vec<Vec<u8>> {
+            let folder = "外付け/cartbox-backups/gb/ゲーム [cbf43926]/cartridge";
+            Self::contents(&self.path(folder))
         }
 
         /// 前から残っているバックアップを作る。
         fn add_backup(&self, data: &[u8], time: &str) {
             let time = NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S").unwrap();
-            let backups = Backups::new(self.backups().join(CARTRIDGE_SAVE));
+            let inside = PathBuf::from("gb/ゲーム [cbf43926]/cartridge");
+            let backups = Backups::new(self.places().backups, inside);
             backups.add(data, time).unwrap();
         }
 
         /// バックアップの中身。古い順。
         fn backed_up(&self) -> Vec<Vec<u8>> {
-            let Ok(entries) = fs::read_dir(self.backups().join(CARTRIDGE_SAVE)) else {
+            Self::contents(&self.backups())
+        }
+
+        fn contents(folder: &Path) -> Vec<Vec<u8>> {
+            let Ok(entries) = fs::read_dir(folder) else {
                 return Vec::new();
             };
             let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
@@ -455,20 +612,36 @@ mod tests {
 
     #[test]
     fn the_last_save_is_the_newest_one() {
-        let folder = TestFolder::new();
-        let game = folder.path().join("a.cue");
-        let ids = ["memcard1", "memcard2"];
-        assert_eq!(saved_at(None, &game, &ids), None);
+        let files = Files::new();
+        let saves = files.path("data");
+        fs::create_dir_all(saves.join("ps1")).unwrap();
+        let (root, file) = (files.path(""), files.path("a.cue"));
+        let game = GamePlace {
+            system: "ps1",
+            ..place(Some(&root), &file)
+        };
+        let last = || game.saved_at(&saves, &["memcard1", "memcard2"]);
+        assert_eq!(last(), None);
         let now = SystemTime::now();
-        // 知らないIDのファイルは、数えない。
-        for (name, ago) in [("memcard1", 10), ("memcard2", 20), ("2", 5)] {
-            let file = File::create(save_path(None, &game, name)).unwrap();
+        let put = |path: PathBuf, ago| {
+            let file = File::create(path).unwrap();
             file.set_modified(now - Duration::from_secs(ago)).unwrap();
+        };
+        // 置き場に写す前は、ゲームの隣のもの。
+        put(files.path("a.memcard1.sav"), 5);
+        assert_eq!(last(), Some(now - Duration::from_secs(5)));
+        // 知らないIDや、似た名前のゲームのものは、数えない。
+        for (name, ago) in [
+            ("a.memcard1.sav", 10),
+            ("a.memcard2.sav", 20),
+            ("a.2.sav", 5),
+            ("a.sav", 5),
+            ("a b.memcard1.sav", 5),
+        ] {
+            put(saves.join("ps1").join(name), ago);
         }
-        assert_eq!(
-            saved_at(None, &game, &ids),
-            Some(now - Duration::from_secs(10))
-        );
+        assert_eq!(last(), Some(now - Duration::from_secs(10)));
+        assert_eq!(game.saved_at(&saves, &["3"]), None);
     }
 
     #[test]
@@ -543,7 +716,7 @@ mod tests {
     #[test]
     fn keeps_the_save_that_was_there_before() {
         let files = Files::new();
-        fs::write(files.save(), [9, 9]).unwrap();
+        files.put_save(&[9, 9]);
         let mut core = Game::default();
         let mut saves = files.open(&mut core).unwrap();
         assert_eq!(core.save, [9, 9]);
@@ -582,7 +755,7 @@ mod tests {
             let (month, day) = (day / 20 + 1, day % 20 + 1);
             files.add_backup(&[0, 0], &format!("1970-{month:02}-{day:02} 23:59:59"));
         }
-        fs::write(files.save(), [9, 9]).unwrap();
+        files.put_save(&[9, 9]);
         let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(5 * 86_400 + 43_200);
         let file = File::options().write(true).open(files.save()).unwrap();
         file.set_modified(modified).unwrap();
@@ -602,7 +775,7 @@ mod tests {
             files.add_backup(&[value; 2], &format!("2026-01-01 12:00:{value:02}"));
         }
         // 次に足すと、残す数からはみ出す。
-        fs::write(files.save(), [1, 1]).unwrap();
+        files.put_save(&[1, 1]);
         let mut core = Game::default();
         let mut saves = files.open(&mut core).unwrap();
         core.write([99, 99]);
@@ -617,8 +790,9 @@ mod tests {
         for second in 0..40 {
             files.add_backup(&[0, 0], &format!("9999-01-01 12:00:{second:02}"));
         }
-        fs::write(files.save(), [9, 9]).unwrap();
+        files.put_save(&[9, 9]);
         // 書き込みだけが失敗し、やり直す。
+        files.make_save_folder();
         let temporary = files.save().with_extension("sav.tmp");
         fs::create_dir(&temporary).unwrap();
         let mut core = Game::default();
@@ -638,8 +812,9 @@ mod tests {
     #[test]
     fn retrying_a_failed_write_does_not_add_backups() {
         let files = Files::new();
-        fs::write(files.save(), [9, 9]).unwrap();
+        files.put_save(&[9, 9]);
         // 書きかけのファイルと同じ名前のフォルダがあり、書き込みだけが失敗する。
+        files.make_save_folder();
         let temporary = files.save().with_extension("sav.tmp");
         fs::create_dir(&temporary).unwrap();
         let mut core = Game::default();
@@ -663,6 +838,7 @@ mod tests {
     fn retrying_does_not_add_backups_when_only_the_clock_moves() {
         let files = Files::new();
         // 書きかけのファイルと同じ名前のフォルダがあり、書き込みだけが失敗する。
+        files.make_save_folder();
         let temporary = files.save().with_extension("sav.tmp");
         fs::create_dir(&temporary).unwrap();
         let mut core = Game::default();
@@ -691,7 +867,7 @@ mod tests {
         let mut core = Game::default();
         let mut saves = files.open(&mut core).unwrap();
         // 同じ名前のフォルダは、ファイルとして読めない。
-        fs::create_dir(files.save()).unwrap();
+        fs::create_dir_all(files.save()).unwrap();
         core.write([1, 1]);
         for _ in 0..3 {
             let result = saves.flush(&core, Instant::now());
@@ -722,7 +898,8 @@ mod tests {
     #[test]
     fn writes_through_a_link() {
         let files = Files::new();
-        let target = files.folder.path().join("別の場所.sav");
+        files.make_save_folder();
+        let target = files.path("別の場所.sav");
         fs::write(&target, [9, 9]).unwrap();
         std::os::unix::fs::symlink(&target, files.save()).unwrap();
         let mut core = Game::default();
@@ -738,7 +915,8 @@ mod tests {
     #[test]
     fn refuses_a_link_to_nowhere() {
         let files = Files::new();
-        let target = files.folder.path().join("無い.sav");
+        files.make_save_folder();
+        let target = files.path("無い.sav");
         std::os::unix::fs::symlink(target, files.save()).unwrap();
         let result = files.open(&mut Game::default());
         assert!(matches!(result, Err(Error::Read(..))));
@@ -748,7 +926,7 @@ mod tests {
     #[test]
     fn refuses_a_save_that_does_not_fit() {
         let files = Files::new();
-        fs::write(files.save(), [1, 2, 3]).unwrap();
+        files.put_save(&[1, 2, 3]);
         let result = files.open(&mut Game::default());
         assert!(matches!(result, Err(Error::Load(..))));
         assert_eq!(fs::read(files.save()).unwrap(), [1, 2, 3]);
@@ -757,9 +935,11 @@ mod tests {
     #[test]
     fn does_not_overwrite_without_a_backup_and_tries_again() {
         let files = Files::new();
-        fs::write(files.save(), [9, 9]).unwrap();
+        files.put_save(&[9, 9]);
         // 置き場と同じ名前のファイルがあり、フォルダを作れない。
-        fs::write(files.backups(), []).unwrap();
+        let blocked = files.path("data/backups");
+        fs::create_dir_all(files.path("data")).unwrap();
+        fs::write(&blocked, []).unwrap();
         let mut core = Game::default();
         let mut saves = files.open(&mut core).unwrap();
         core.write([1, 1]);
@@ -767,7 +947,7 @@ mod tests {
         assert!(matches!(saves.flush(&core, start), Err(Error::Backup(..))));
         assert_eq!(fs::read(files.save()).unwrap(), [9, 9]);
 
-        fs::remove_file(files.backups()).unwrap();
+        fs::remove_file(&blocked).unwrap();
         saves.update(&core, start + LONGEST / 2).unwrap();
         assert_eq!(fs::read(files.save()).unwrap(), [9, 9]);
         saves.update(&core, start + LONGEST).unwrap();
@@ -779,7 +959,9 @@ mod tests {
     fn saves_without_a_backup_when_nothing_would_be_lost() {
         let files = Files::new();
         // 置き場と同じ名前のファイルがあり、フォルダを作れない。
-        fs::write(files.backups(), []).unwrap();
+        let blocked = files.path("data/backups");
+        fs::create_dir_all(files.path("data")).unwrap();
+        fs::write(&blocked, []).unwrap();
         let mut core = Game::default();
         let mut saves = files.open(&mut core).unwrap();
         core.write([1, 1]);
@@ -795,73 +977,109 @@ mod tests {
         assert!(matches!(result, Err(Error::Backup(..))));
         assert_eq!(fs::read(files.save()).unwrap(), [1, 1]);
 
-        fs::remove_file(files.backups()).unwrap();
+        fs::remove_file(&blocked).unwrap();
         saves.flush(&core, Instant::now()).unwrap();
         assert_eq!(fs::read(files.save()).unwrap(), [2, 2]);
         assert_eq!(files.backed_up(), [[1, 1], [2, 2]]);
     }
 
-    /// 置き場の `games` の中にあるゲームは、`saves` の同じ所に保存する。
+    /// ゲームの隣などにあったセーブは、写して使い、元のファイルは変えない。
     #[test]
-    fn games_and_saves_are_kept_apart() {
+    fn saves_outside_the_place_are_copied_in() {
         let files = Files::new();
         let root = files.folder.path();
         fs::create_dir_all(root.join("games/GB")).unwrap();
-        let place = root.join("saves/GB/a.sav");
-        let play = |game: &str, save| {
+        fs::create_dir_all(root.join("saves/GB")).unwrap();
+        let beside = root.join("games/GB/ゲーム.sav");
+        let apart = root.join("saves/GB/ゲーム.sav");
+        let old = SystemTime::now() - Duration::from_secs(86_400);
+        // 両方にあれば、`saves` のほうを使う。
+        for (path, save) in [(&beside, [1, 1]), (&apart, [2, 2])] {
+            fs::write(path, save).unwrap();
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(old).unwrap();
+            drop(file);
+            let own = files.path("data/saves/gb/GB/ゲーム.sav");
+            let _ = fs::remove_file(&own);
             let mut core = Game::default();
-            let mut saves = files.open_game(&mut core, Some(root), game).unwrap();
+            // ほかの書き方の場所で開いても、同じセーブになる。
+            let game = "games/../games/GB/ゲーム.gb";
+            let mut saves = files.open_game(&mut core, "", game).unwrap();
+            assert_eq!(core.save, save);
+            assert_eq!(fs::read(&own).unwrap(), save);
+            let copied = fs::metadata(&own).unwrap().modified().unwrap();
+            assert_eq!(copied, old);
+
+            core.write([9, save[0]]);
+            saves.flush(&core, Instant::now()).unwrap();
+            assert_eq!(fs::read(&own).unwrap(), [9, save[0]]);
+            assert_eq!(fs::read(path).unwrap(), save);
+        }
+        // 置き場にあれば、外のものは、もう見ない。
+        fs::write(&apart, [3, 3]).unwrap();
+        let mut core = Game::default();
+        files
+            .open_game(&mut core, "", "games/GB/ゲーム.gb")
+            .unwrap();
+        assert_eq!(core.save, [9, 2]);
+    }
+
+    #[test]
+    fn an_outside_save_that_does_not_fit_is_refused() {
+        let files = Files::new();
+        fs::write(files.path("ゲーム.sav"), [1, 2, 3]).unwrap();
+        let result = files.open(&mut Game::default());
+        assert!(matches!(result, Err(Error::Load(path, _)) if path == files.path("ゲーム.sav")));
+        assert!(!files.save().exists());
+    }
+
+    /// セーブは、ゲームの置き場の中の場所と名前で決まる。中身が変わっても、置き場ごと移しても続く。
+    #[test]
+    fn saves_belong_to_the_place_in_the_library() {
+        let files = Files::new();
+        for folder in ["前/games/GB", "前/2周目", "後/games/GB"] {
+            fs::create_dir_all(files.path(folder)).unwrap();
+        }
+        let play = |root: &str, file: &str, save| {
+            let mut core = Game::default();
+            let mut saves = files.open_game(&mut core, root, file).unwrap();
             let before = core.save;
             core.write(save);
             saves.flush(&core, Instant::now()).unwrap();
             before
         };
-        // 遊んだだけでは、フォルダを作らない。
-        files
-            .open_game(&mut Game::default(), Some(root), "games/GB/a.gb")
-            .unwrap();
-        assert!(!root.join("saves").exists());
-        assert_eq!(play("games/GB/a.gb", [1, 1]), [0, 0]);
-        assert_eq!(fs::read(&place).unwrap(), [1, 1]);
-        // ほかの書き方の場所で開いても、同じセーブになる。
-        assert_eq!(play("games/../games/GB/a.gb", [2, 2]), [1, 1]);
-        assert_eq!(fs::read(&place).unwrap(), [2, 2]);
-        let modified = fs::metadata(&place).unwrap().modified().unwrap();
-        let game = root.join("games/GB/a.gb");
-        assert_eq!(
-            saved_at(Some(root), &game, &[CARTRIDGE_SAVE]),
-            Some(modified)
-        );
-        assert_eq!(saved_at(None, &game, &[CARTRIDGE_SAVE]), None);
-        // 中のフォルダの名前が `saves` でも、同じ形で分ける。
-        fs::create_dir_all(root.join("games/中/saves")).unwrap();
-        play("games/中/saves/c.gb", [4, 4]);
-        assert_eq!(fs::read(root.join("saves/中/saves/c.sav")).unwrap(), [4, 4]);
-        // `games` の外にあるゲームは、隣に保存する。
-        play("b.gb", [3, 3]);
-        assert_eq!(fs::read(root.join("b.sav")).unwrap(), [3, 3]);
+        let first = "前/games/GB/a.gb";
+        assert_eq!(play("前", first, [1, 1]), [0, 0]);
+        // 同じ名前でも、別のフォルダのものと、置き場の外のものは、別のゲーム。
+        assert_eq!(play("前", "前/2周目/a.gb", [2, 2]), [0, 0]);
+        assert_eq!(play("後", "前/2周目/a.gb", [3, 3]), [0, 0]);
+        assert_eq!(play("後", first, [4, 4]), [0, 0]);
+        assert_eq!(play("前", "前/games/GB/b.gb", [5, 5]), [0, 0]);
+        // 置き場を移しても、`games` のほうを選んでも、同じゲーム。
+        assert_eq!(play("後", "後/games/GB/a.gb", [6, 6]), [1, 1]);
+        assert_eq!(play("後/games", "後/games/GB/a.gb", [7, 7]), [6, 6]);
+        assert_eq!(play("前", "前/2周目/a.gb", [8, 8]), [2, 2]);
+        assert_eq!(play("後", "前/2周目/a.gb", [9, 9]), [3, 3]);
     }
 
+    /// ゲームの置き場を選ぶ前に遊んだゲームは、選んだあとも続きから始まる。
     #[test]
-    fn saves_beside_the_game_are_still_used() {
+    fn games_go_on_after_the_library_is_chosen() {
         let files = Files::new();
-        let root = files.folder.path();
-        fs::create_dir_all(root.join("games/GB")).unwrap();
-        let beside = root.join("games/GB/a.sav");
-        fs::write(&beside, [1, 1]).unwrap();
-        let open = |core: &mut Game| files.open_game(core, Some(root), "games/GB/a.gb").unwrap();
-        let mut core = Game::default();
-        let mut saves = open(&mut core);
-        assert_eq!(core.save, [1, 1]);
-        core.write([2, 2]);
-        saves.flush(&core, Instant::now()).unwrap();
-        assert_eq!(fs::read(&beside).unwrap(), [2, 2]);
-        assert!(!root.join("saves").exists());
-        // 両方にあれば、`saves` のほうを使う。
-        fs::create_dir_all(root.join("saves/GB")).unwrap();
-        fs::write(root.join("saves/GB/a.sav"), [3, 3]).unwrap();
-        open(&mut core);
-        assert_eq!(core.save, [3, 3]);
+        fs::create_dir(files.path("roms")).unwrap();
+        fs::write(files.path("roms/a.sav"), [1, 1]).unwrap();
+        let play = |root, save| {
+            let mut core = Game::default();
+            let mut saves = files.open_game(&mut core, root, "roms/a.gb").unwrap();
+            let before = core.save;
+            core.write(save);
+            saves.flush(&core, Instant::now()).unwrap();
+            before
+        };
+        assert_eq!(play("無い", [3, 3]), [1, 1]);
+        assert_eq!(play("roms", [4, 4]), [3, 3]);
+        assert_eq!(play("roms", [5, 5]), [4, 4]);
+        assert_eq!(fs::read(files.path("roms/a.sav")).unwrap(), [1, 1]);
     }
 
     #[cfg(unix)]
@@ -870,59 +1088,132 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let files = Files::new();
-        let root = files.folder.path();
-        fs::create_dir_all(root.join("games/GB")).unwrap();
-        symlink(root.join("外したディスク"), root.join("saves")).unwrap();
-        let open = || files.open_game(&mut Game::default(), Some(root), "games/GB/a.gb");
-        assert!(matches!(open(), Err(Error::Read(path, _)) if path == root.join("saves")));
-        fs::create_dir(root.join("外したディスク")).unwrap();
-        assert!(open().is_ok());
+        fs::create_dir_all(files.path("games/GB")).unwrap();
+        fs::create_dir_all(files.path("data/saves")).unwrap();
+        let open = |file| files.open_game(&mut Game::default(), "", file);
+        for link in ["saves", "saves/GB", "data/saves/gb"] {
+            let link = files.path(link);
+            symlink(files.path("外したディスク"), &link).unwrap();
+            let result = open("games/GB/a.gb");
+            assert!(matches!(result, Err(Error::Read(path, _)) if path == link));
+            // 分けて置いていないゲームは、`saves` を使わない。
+            assert_eq!(open("a.gb").is_ok(), !link.starts_with(files.path("data")));
+            fs::remove_file(&link).unwrap();
+            let _ = fs::create_dir(files.path("saves"));
+        }
+        assert!(open("games/GB/a.gb").is_ok());
     }
 
-    /// 遊んでいる間に外したディスクの場所に、フォルダを作らない。
+    /// バックアップのディスクが外れていても、保存は止まらない。
     #[test]
-    fn a_missing_root_is_not_made_again() {
+    fn saves_are_kept_while_the_backups_wait() {
         let files = Files::new();
-        let root = files.folder.path().join("置き場");
-        fs::create_dir_all(root.join("games")).unwrap();
+        let places = files.places_with_chosen();
+        let (root, file) = (files.path(""), files.path("ゲーム.gb"));
+        let game = place(Some(&root), &file);
         let mut core = Game::default();
-        let mut saves = files
-            .open_game(&mut core, Some(&root), "置き場/games/a.gb")
-            .unwrap();
-        fs::remove_dir_all(&root).unwrap();
-        core.write([1, 1]);
-        // ディスクをつなぐ場所のフォルダだけが、空で残ることもある。
-        for is_left in [false, true] {
-            if is_left {
-                fs::create_dir(&root).unwrap();
-            }
-            let result = saves.flush(&core, Instant::now());
-            assert!(matches!(result, Err(Error::Write(..))));
-            assert!(!root.join("saves").exists() && !saves.is_saved());
-            assert_eq!(root.exists(), is_left);
+        let backups = game.backup_folder(NUMBER);
+        let mut saves = Saves::open(&mut core, &places, game, &backups).unwrap();
+        for value in 1..=2 {
+            core.write([value; 2]);
+            saves.flush(&core, Instant::now()).unwrap();
         }
-        // つなぎ直すと、保存できる。
-        fs::create_dir(root.join("games")).unwrap();
+        assert_eq!(fs::read(files.save()).unwrap(), [2, 2]);
+        assert_eq!(files.backed_up(), [[1, 1], [2, 2]]);
+        fs::create_dir(files.path("外付け")).unwrap();
+        assert_eq!(places.backups.send_waiting(&|| false).unwrap(), 2);
+        assert!(files.backed_up().is_empty());
+    }
+
+    /// 書けない場所を選んでいても、手元に残し、遊ぶたびに同じものを増やさない。
+    #[test]
+    fn a_place_that_cannot_be_written_does_not_add_backups() {
+        let files = Files::new();
+        let places = files.places_with_chosen();
+        fs::create_dir(files.path("外付け")).unwrap();
+        let blocked = files.path("外付け/cartbox-backups");
+        fs::write(&blocked, "").unwrap();
+        for value in 1..=3 {
+            files.play(&places, [value; 2]);
+            assert!(places.backups.send_waiting(&|| false).is_err());
+        }
+        assert_eq!(files.backed_up(), [[1, 1], [2, 2], [3, 3]]);
+        // 写せるようになり、手元に残らなくなっても、増えない。
+        fs::remove_file(&blocked).unwrap();
+        for value in 4..=6 {
+            assert!(places.backups.send_waiting(&|| false).unwrap() > 0);
+            files.play(&places, [value; 2]);
+        }
+        places.backups.send_waiting(&|| false).unwrap();
+        assert!(files.backed_up().is_empty());
+        assert_eq!(files.sent(), [1, 2, 3, 4, 5, 6].map(|value| [value; 2]));
+    }
+
+    /// 書き込みに失敗してやり直す間に、手元のバックアップが写されても、同じものを足し直さない。
+    #[test]
+    fn retrying_after_the_backups_are_sent_does_not_add_backups() {
+        let files = Files::new();
+        let places = files.places_with_chosen();
+        fs::create_dir(files.path("外付け")).unwrap();
+        files.put_save(&[9, 9]);
+        let (root, file) = (files.path(""), files.path("ゲーム.gb"));
+        let game = place(Some(&root), &file);
+        let mut core = Game::default();
+        let backups = game.backup_folder(NUMBER);
+        let mut saves = Saves::open(&mut core, &places, game, &backups).unwrap();
+        core.write([1, 1]);
         saves.flush(&core, Instant::now()).unwrap();
-        assert_eq!(fs::read(root.join("saves/a.sav")).unwrap(), [1, 1]);
+        assert_eq!(places.backups.send_waiting(&|| false).unwrap(), 2);
+
+        // 書きかけのファイルと同じ名前のフォルダがあり、書き込みだけが失敗する。
+        let temporary = files.save().with_extension("sav.tmp");
+        fs::create_dir(&temporary).unwrap();
+        core.write([2, 2]);
+        saves.flush(&core, Instant::now()).unwrap_err();
+        assert_eq!(places.backups.send_waiting(&|| false).unwrap(), 1);
+        for _ in 0..2 {
+            saves.flush(&core, Instant::now()).unwrap_err();
+            assert!(files.backed_up().is_empty());
+        }
+        fs::remove_dir(temporary).unwrap();
+        saves.flush(&core, Instant::now()).unwrap();
+        assert!(files.backed_up().is_empty());
+        assert_eq!(files.sent(), [[9, 9], [1, 1], [2, 2]]);
+    }
+
+    /// 手元に残せないときは、手元のフォルダを知らせる。
+    #[test]
+    fn the_folder_that_failed_is_told() {
+        let files = Files::new();
+        fs::create_dir(files.path("外付け")).unwrap();
+        fs::create_dir_all(files.path("data")).unwrap();
+        fs::write(files.path("data/backups"), "").unwrap();
+        let places = files.places_with_chosen();
+        let file = files.path("ゲーム.gb");
+        let game = place(None, &file);
+        let mut core = Game::default();
+        let backups = game.backup_folder(NUMBER);
+        let mut saves = Saves::open(&mut core, &places, game, &backups).unwrap();
+        core.write([1, 1]);
+        let result = saves.flush(&core, Instant::now());
+        assert!(matches!(result, Err(Error::BackupCopy(path, _)) if path == files.backups()));
     }
 
     #[test]
     fn names_follow_the_game() {
-        let game = Path::new("a/ゲーム v1.1.gb");
+        let folder = TestFolder::new();
+        let file = folder.path().join("ゲーム v1.1.gb");
+        let game = place(Some(folder.path()), &file);
+        let save = |id| game.own_save(Path::new("saves"), id);
+        assert_eq!(save(CARTRIDGE_SAVE), Path::new("saves/gb/ゲーム v1.1.sav"));
         assert_eq!(
-            save_path(None, game, CARTRIDGE_SAVE),
-            Path::new("a/ゲーム v1.1.sav")
+            save("memcard1"),
+            Path::new("saves/gb/ゲーム v1.1.memcard1.sav")
         );
         assert_eq!(
-            save_path(None, game, "memcard1"),
-            Path::new("a/ゲーム v1.1.memcard1.sav")
+            game.backup_folder(NUMBER),
+            Path::new("gb/ゲーム v1.1 [cbf43926]")
         );
-        let folder = |data| backup_folder(Path::new("root"), "gb", game, data);
-        assert_eq!(
-            folder(b"123456789"),
-            Path::new("root/gb/ゲーム v1.1 [cbf43926]")
-        );
-        assert_ne!(folder(b"1"), folder(b"2"));
+        assert_eq!(content_number(b"123456789"), NUMBER);
     }
 }

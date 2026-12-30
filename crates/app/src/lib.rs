@@ -18,6 +18,7 @@ mod gamepads;
 mod hints;
 mod icons;
 mod journal;
+mod keeper;
 mod labels;
 mod locale;
 mod log_view;
@@ -59,11 +60,13 @@ use std::time::{Duration, Instant};
 
 use assign::{Assign, Change};
 use cartbox_core_api::{Button, Buttons, Input};
+use cartbox_library::{BackupPlace, Places};
 use cartbox_text::{Language, get, language, set_language, text};
 use controls::{Controls, is_newly_pressed};
 use eframe::egui::{self, Vec2, vec2};
 use hints::{Cap, Hint};
 use journal::{Journal, Kind};
+use keeper::{Keeper, News};
 use menu::{Look, Menu};
 use observer::Observer;
 use preferences::{Preferences, Section};
@@ -81,6 +84,8 @@ use volume::Volume;
 const ERROR_DURATION: Duration = Duration::from_secs(5);
 /// 変えた音量を表示しておく時間。
 const VOLUME_DURATION: Duration = Duration::from_secs(1);
+/// アプリを終えるときに、バックアップを写し終わるのを待つ長さ。残りは、次に起動したときに写る。
+const LAST_BACKUP: Duration = Duration::from_secs(2);
 /// したことを知らせる文字を、表示しておく時間。
 const NOTICE_DURATION: Duration = Duration::from_secs(3);
 /// ゲームを始めたときに、明るくなりきるまでの時間。
@@ -128,6 +133,7 @@ pub fn run() -> eframe::Result {
     let mut app = App::new(folders::app());
     if let Some(data) = folders::app() {
         app.start_journal(&data);
+        app.start_keeper();
         app.journal.catch_panics();
         app.shelf
             .connect_tool(&data.join("tools"), app.journal.clone());
@@ -193,8 +199,13 @@ struct App {
     volume_changed_at: Option<Instant>,
     /// したことを知らせる文字と、それを表示した時刻。
     notice: Option<(&'static str, Instant)>,
-    /// 全機種のバックアップの置き場。ゲームのファイルとは別の場所にして、一緒に失うことを防ぐ。
-    backups: Option<PathBuf>,
+    /// このアプリのデータの置き場。
+    data: Option<PathBuf>,
+    /// 全機種のセーブとバックアップの置き場。
+    places: Option<Places>,
+    keeper: Option<Keeper>,
+    /// バックアップを、選んだ場所に写せないことを知らせる文。写せるようになったら `None`。
+    backup_trouble: Option<String>,
     /// カセットのラベルの置き場。
     labels: Option<PathBuf>,
     /// 設定のファイル。
@@ -232,7 +243,6 @@ impl App {
         let place = |name| data.as_ref().map(|data| data.join(name));
         let settings_file = place("settings.json");
         let mut app = Self {
-            backups: place("backups"),
             labels: place("labels"),
             shelf: data.as_deref().map(Shelf::new).unwrap_or_default(),
             settings: settings_file
@@ -240,8 +250,10 @@ impl App {
                 .map(Settings::load)
                 .unwrap_or_default(),
             settings_file,
+            data: data.clone(),
             ..Self::default()
         };
+        app.set_places();
         // 置き場を読めないときの文から、選んだ言語にする。
         if let Some(language) = app.settings.language {
             set_language(language);
@@ -251,6 +263,71 @@ impl App {
         app.shelf.set_view(app.settings.shelf.clone());
         app.load_shelf();
         app
+    }
+
+    /// セーブとバックアップの置き場を、設定に合わせる。
+    fn set_places(&mut self) {
+        let chosen = self
+            .settings
+            .backups
+            .as_ref()
+            .or(self.settings.games.as_ref());
+        let chosen = chosen.cloned();
+        self.places = self.data.as_ref().map(|data| Places {
+            saves: folders::saves(data),
+            backups: match &self.places {
+                Some(places) => places.backups.with_chosen(chosen),
+                None => BackupPlace::new(data.join("backups"), chosen),
+            },
+        });
+        if self.keeper.is_some() {
+            self.start_keeper();
+        }
+    }
+
+    /// バックアップの場所を、見張り始める。
+    fn start_keeper(&mut self) {
+        let place = self.places.as_ref().map(|places| places.backups.clone());
+        self.keeper = place.map(Keeper::start);
+        self.backup_trouble = None;
+    }
+
+    /// バックアップの場所を見張っていて、起きたことを知らせる。ディスクは遅いことがあるので、ここでは触らない。
+    fn tell_backups(&mut self) {
+        while let Some(news) = self.keeper.as_ref().and_then(Keeper::news) {
+            let (kind, text) = match news {
+                News::Lost => {
+                    let places = self.places.as_ref();
+                    let folder = places.and_then(|places| places.backups.chosen());
+                    let folder = folder.unwrap_or(Path::new("")).display();
+                    (Kind::Notice, text!("backup.lost", folder = folder))
+                }
+                News::Failed(path, error) => {
+                    let path = path.display();
+                    let text = text!("backup.not_sent", path = path, error = error);
+                    (Kind::Error, text)
+                }
+                News::Sent => {
+                    self.backup_trouble = None;
+                    self.notice = Some((text!("backup.sent"), Instant::now()));
+                    self.journal.write(Kind::Save, text!("backup.sent"));
+                    continue;
+                }
+                News::Solved => {
+                    self.backup_trouble = None;
+                    continue;
+                }
+            };
+            self.backup_trouble = Some(text.clone());
+            // 棚では、見つからないことは、遊び始めるときに知らせる。
+            let is_told = self.session.is_some() || kind == Kind::Error;
+            if is_told && !self.is_confirming_close() {
+                // 出したものは、あとで記録にも残る。
+                self.report(text);
+            } else {
+                self.journal.write(kind, text);
+            }
+        }
     }
 
     /// 起きたことを、`data` の中のファイルに残し始める。
@@ -329,6 +406,7 @@ impl App {
     /// カセットの置き場を変えて、覚えておく。
     fn choose_folder(&mut self, folder: PathBuf) {
         self.settings.games = Some(folder);
+        self.set_places();
         self.error = None;
         if let Err(error) = self.shelf.close_screens() {
             self.report(error);
@@ -456,6 +534,9 @@ impl App {
                 self.opened_at = Some(Instant::now());
                 self.error = None;
                 self.close_refused = None;
+                if let Some(text) = self.backup_trouble.clone() {
+                    self.report(text);
+                }
                 if let Err(error) = self.shelf.close_screens() {
                     self.report(error);
                 }
@@ -477,9 +558,9 @@ impl App {
             session.flush().map_err(|error| error.to_string())?;
             self.save_label();
         }
-        let backups = self.backups.as_deref();
-        let backups = backups.ok_or(text!("save.no_backup_folder"))?;
-        let (core, saves) = systems::open(files, self.settings.games.as_deref(), backups)?;
+        let places = self.places.as_ref();
+        let places = places.ok_or(text!("save.no_folder"))?;
+        let (core, saves) = systems::open(files, self.settings.games.as_deref(), places)?;
         let recorder = self.journal.next_recording().and_then(|path| {
             let recorder = Recorder::new(&path, files, core.as_ref());
             let log = |error: &std::io::Error| {
@@ -730,7 +811,6 @@ impl App {
             Some(preferences::Change::OpenLogs) => self.open_logs(),
             None => {}
         }
-        self.show_notice(context);
         context.request_repaint_after(shelf_interval(is_focused));
     }
 
@@ -827,7 +907,6 @@ impl App {
             Some(menu::Change::InsertDisc(index)) => self.insert_disc(index),
             None => {}
         }
-        self.show_notice(context);
         context.request_repaint_after(shelf_interval(is_focused));
     }
 
@@ -1124,7 +1203,6 @@ impl App {
                     draw_guide(painter, area, &shown, has_gamepad, guide);
                 }
             });
-        self.show_notice(context);
     }
 
     /// ゲームを始めてからの時間。始めたときの案内が消えたら `None`。
@@ -1252,6 +1330,7 @@ impl eframe::App for App {
                 self.open(&path);
             }
         }
+        self.tell_backups();
         self.save_before_close(context);
         self.follow_fullscreen(context);
         if !context.wants_keyboard_input() && is_newly_pressed(context, egui::Key::F) {
@@ -1264,6 +1343,7 @@ impl eframe::App for App {
         self.show_screen(context, Self::exchange);
         self.log_error();
         self.log_volume(context);
+        self.show_notice(context);
         self.show_error(context);
         self.show_volume(context);
         self.fit_window(context);
@@ -1287,6 +1367,9 @@ impl eframe::App for App {
         // 操作の記録を、最後まで書く。
         self.session = None;
         self.journal.flush();
+        if let Some(keeper) = self.keeper.take() {
+            keeper.finish(LAST_BACKUP);
+        }
         // Touch Bar のある Mac では、winit がウィンドウを片付けたあとに、OS の中で落ちることがある。
         // 保存は済んでいるので、片付けずに終わる。
         #[cfg(target_os = "macos")]
@@ -1341,10 +1424,46 @@ mod tests {
             self.0.path().join(name)
         }
 
+        /// `a.gb` のセーブ。置き場の外のゲームでは、名前に番号が付く。まだ無ければ、無い場所を返す。
+        fn save(&self) -> PathBuf {
+            let folder = self.path("data/saves/gb");
+            let entries = fs::read_dir(&folder).into_iter().flatten().flatten();
+            let mut paths = entries.map(|entry| entry.path());
+            let found = paths.find(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name == "a.sav" || name.starts_with("a [") && name.ends_with("].sav")
+            });
+            found.unwrap_or(folder.join("無い.sav"))
+        }
+
+        /// 保存できなくする。返したものを消すと、また保存できる。
+        fn block_saving(&self) -> PathBuf {
+            let save = self.save();
+            if save.exists() {
+                // 書きかけのファイルと同じ名前のフォルダがあると、書き込めない。
+                let blocked = save.with_extension("sav.tmp");
+                fs::create_dir(&blocked).unwrap();
+                return blocked;
+            }
+            // 置き場と同じ名前のファイルがあると、フォルダを作れない。
+            fs::create_dir_all(self.path("data/saves")).unwrap();
+            let blocked = self.path("data/saves/gb");
+            fs::write(&blocked, "").unwrap();
+            blocked
+        }
+
+        fn unblock_saving(blocked: &Path) {
+            if blocked.is_dir() {
+                fs::remove_dir(blocked).unwrap();
+            } else {
+                fs::remove_file(blocked).unwrap();
+            }
+        }
+
         /// ゲームを開き、セーブが変わるまで進める。
         fn play(&self) -> App {
             let mut app = App {
-                backups: Some(self.path("backups")),
+                places: Some(systems::tests::places(self.0.path())),
                 ..App::default()
             };
             app.open(&self.path("a.gb"));
@@ -1390,11 +1509,11 @@ mod tests {
         let files = Files::new();
         let mut app = files.play();
         let before = save(&app);
-        assert!(!files.path("a.sav").exists());
+        assert!(!files.save().exists());
         app.open(&files.path("a.gb"));
         assert!(app.error.is_none());
         assert_eq!(save(&app), before);
-        assert_eq!(fs::read(files.path("a.sav")).unwrap(), before);
+        assert_eq!(fs::read(files.save()).unwrap(), before);
     }
 
     #[test]
@@ -1412,9 +1531,7 @@ mod tests {
     fn closing_is_refused_once_when_saving_fails() {
         let files = Files::new();
         let mut app = files.play();
-        // 書きかけのファイルと同じ名前のフォルダがあり、書き込めない。
-        let temporary = files.path("a.sav.tmp");
-        fs::create_dir(&temporary).unwrap();
+        let blocked = files.block_saving();
         assert!(!close(&mut app));
         assert!(app.error.is_some());
         // 保存できていない間は、止めた印を残す。
@@ -1422,20 +1539,20 @@ mod tests {
         assert!(close(&mut app));
 
         // 保存できたら、次に失敗したときは、また止める。
-        fs::remove_dir(&temporary).unwrap();
+        Files::unblock_saving(&blocked);
         save_after(&mut app, 60);
-        assert_eq!(fs::read(files.path("a.sav")).unwrap(), save(&app));
+        assert_eq!(fs::read(files.save()).unwrap(), save(&app));
         app.session.as_ref().unwrap().game().run_frame();
-        fs::create_dir(&temporary).unwrap();
+        let blocked = files.block_saving();
         assert!(!close(&mut app));
 
         // 別のゲームを開いたときも同じ。
-        fs::remove_dir(&temporary).unwrap();
+        Files::unblock_saving(&blocked);
         app.open(&files.path("a.gb"));
         app.session.as_ref().unwrap().game().run_frame();
-        fs::create_dir(&temporary).unwrap();
+        let blocked = files.block_saving();
         assert!(!close(&mut app));
-        fs::remove_dir(&temporary).unwrap();
+        Files::unblock_saving(&blocked);
         assert!(close(&mut app));
     }
 
@@ -1443,7 +1560,7 @@ mod tests {
     fn closing_is_confirmed_only_while_the_explanation_is_shown() {
         let files = Files::new();
         let mut app = files.play();
-        fs::create_dir(files.path("a.sav.tmp")).unwrap();
+        files.block_saving();
         assert!(!close(&mut app));
         let explanation = app.error.clone();
         // 自動の保存が、また失敗する。
@@ -1460,7 +1577,7 @@ mod tests {
         let files = Files::new();
         files.add_blank_game("a.gb");
         let mut app = files.play();
-        fs::create_dir(files.path("a.sav.tmp")).unwrap();
+        files.block_saving();
         leave(&mut app);
         let explanation = app.error.clone();
         assert!(app.session.is_some() && explanation.is_some());
@@ -1475,7 +1592,7 @@ mod tests {
     fn sound_errors_wait_until_other_errors_are_gone() {
         let files = Files::new();
         let mut app = files.play();
-        fs::create_dir(files.path("a.sav.tmp")).unwrap();
+        files.block_saving();
         assert!(!close(&mut app));
         let explanation = app.error.clone();
         app.session.as_ref().unwrap().game().sound_error = Some("音".to_owned());
@@ -1494,6 +1611,113 @@ mod tests {
         app.choose_folder(files.0.path().to_owned());
         assert!(app.error.is_none());
         app
+    }
+
+    /// 選んだ場所が見つからない間は、遊び始めるときに知らせ、見つかったら写して知らせる。
+    #[test]
+    fn a_missing_backup_folder_is_told() {
+        let files = Files::new();
+        let mut app = app_with_shelf(&files);
+        let folder = files.path("外付け");
+        app.settings.backups = Some(folder.clone());
+        app.set_places();
+        app.start_keeper();
+        let wait_for_trouble = |app: &mut App, has_trouble| {
+            wait_until(|| {
+                app.tell_backups();
+                app.backup_trouble.is_some() == has_trouble
+            });
+        };
+        wait_for_trouble(&mut app, true);
+        assert!(app.error.is_none());
+        app.open(&files.path("a.gb"));
+        let (error, _) = app.error.take().unwrap();
+        assert!(error.contains(&folder.display().to_string()), "{error}");
+        app.session.as_ref().unwrap().game().run_frame();
+        app.session.as_ref().unwrap().flush().unwrap();
+        assert!(files.save().exists() && !folder.exists());
+
+        fs::create_dir(&folder).unwrap();
+        wait_for_trouble(&mut app, false);
+        assert!(app.notice.is_some());
+        assert!(folder.join("cartbox-backups/gb").is_dir());
+        assert!(!files.path("data/backups/gb").exists());
+        app.open(&files.path("a.gb"));
+        assert!(app.error.is_none());
+
+        // 見つかっても、書けないとき。
+        app.keeper = None;
+        fs::remove_dir_all(&folder).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("cartbox-backups"), "").unwrap();
+        app.start_keeper();
+        wait_for_trouble(&mut app, true);
+        app.error = None;
+        app.open(&files.path("a.gb"));
+        let (error, _) = app.error.take().unwrap();
+        assert!(error.starts_with("Couldn't copy backups"), "{error}");
+        assert!(error.contains(&folder.display().to_string()), "{error}");
+
+        // 知らせる前に無くなった問題は、もう知らせない。
+        fs::remove_file(folder.join("cartbox-backups")).unwrap();
+        wait_for_trouble(&mut app, false);
+        app.open(&files.path("a.gb"));
+        assert!(app.error.is_none());
+    }
+
+    /// 遊んでいる間に外れたことは、画面に出しても、出せなくても、記録に1回だけ残る。
+    #[test]
+    fn a_lost_backup_folder_is_logged_once() {
+        for is_confirming in [false, true] {
+            let files = Files::new();
+            let mut app = app_with_shelf(&files);
+            app.settings.backups = Some(files.path("外付け"));
+            app.set_places();
+            app.open(&files.path("a.gb"));
+            assert!(app.error.is_none());
+            app.close_refused = is_confirming.then(Instant::now);
+            app.start_keeper();
+            wait_until(|| {
+                app.tell_backups();
+                app.backup_trouble.is_some()
+            });
+            app.log_error();
+            assert_eq!(app.error.is_some(), !is_confirming);
+            let trouble = app.backup_trouble.clone().unwrap();
+            let entries = app.journal.entries(|_| true);
+            let told = entries.iter().filter(|entry| entry.text == trouble);
+            assert_eq!(told.map(|entry| entry.count).sum::<usize>(), 1);
+        }
+    }
+
+    /// 場所を選んでいなければ、ゲームと同じ場所に残す。
+    #[test]
+    fn backups_go_with_the_games() {
+        let files = Files::new();
+        let mut app = app_with_shelf(&files);
+        app.open(&files.path("a.gb"));
+        app.session.as_ref().unwrap().game().run_frame();
+        app.session.as_ref().unwrap().flush().unwrap();
+        // 保存するときは、手元にだけ残す。
+        assert!(!files.path("cartbox-backups").exists());
+        app.start_keeper();
+        app.keeper.take().unwrap().finish(Duration::from_secs(60));
+        assert!(files.path("cartbox-backups/gb").is_dir());
+        assert!(!files.path("data/backups/gb").exists());
+    }
+
+    /// したことを知らせる文字は、棚にも出る。
+    #[test]
+    fn notices_are_shown_on_the_shelf() {
+        let files = Files::new();
+        let mut app = app_with_shelf(&files);
+        let context = egui::Context::default();
+        let is_shown = || context.memory(|memory| memory.area_rect("notice").is_some());
+        update_app(&mut app, &context, RawInput::default());
+        assert!(!is_shown());
+        app.notice = Some((text!("backup.sent"), Instant::now()));
+        update_app(&mut app, &context, RawInput::default());
+        assert!(app.session.is_none() && is_shown());
     }
 
     #[test]
@@ -1550,7 +1774,7 @@ mod tests {
         let expected = save(&app);
         leave(&mut app);
         assert!(app.session.is_none());
-        assert_eq!(fs::read(files.path("a.sav")).unwrap(), expected);
+        assert_eq!(fs::read(files.save()).unwrap(), expected);
         let label = labels::path(&files.path("data/labels"), "gb", &game);
         assert!(labels::load(&label).is_some());
         // 棚のカセットも、遊んだことになる。
@@ -1749,7 +1973,7 @@ mod tests {
     fn leaving_is_refused_once_when_saving_fails() {
         let files = Files::new();
         let mut app = files.play();
-        fs::create_dir(files.path("a.sav.tmp")).unwrap();
+        files.block_saving();
         leave(&mut app);
         assert!(app.session.is_some() && app.error.is_some());
         leave(&mut app);
@@ -1760,14 +1984,13 @@ mod tests {
     fn the_explanation_is_gone_after_saving_and_leaving() {
         let files = Files::new();
         let mut app = files.play();
-        let temporary = files.path("a.sav.tmp");
-        fs::create_dir(&temporary).unwrap();
+        let blocked = files.block_saving();
         leave(&mut app);
         assert!(app.session.is_some() && app.error.is_some());
-        fs::remove_dir(&temporary).unwrap();
+        Files::unblock_saving(&blocked);
         leave(&mut app);
         assert!(app.session.is_none() && app.error.is_none());
-        assert!(files.path("a.sav").exists());
+        assert!(files.save().exists());
     }
 
     fn key(key: Key, pressed: bool) -> Event {
@@ -1858,7 +2081,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(save(&app), stopped);
         // 開いたときに、保存も済ませる。
-        assert_eq!(fs::read(files.path("a.sav")).unwrap(), stopped);
+        assert_eq!(fs::read(files.save()).unwrap(), stopped);
 
         // もう一度押すと、引っ込んでから、ゲームに戻る。
         finish_menu(&mut app, &context);
@@ -2488,7 +2711,7 @@ mod tests {
         let mut app = files.play();
         app.controls = Some(Controls::keyboard_only());
         let context = egui::Context::default();
-        fs::create_dir(files.path("a.sav.tmp")).unwrap();
+        files.block_saving();
         pick_power(&mut app, &context);
         app.error = None;
         for _ in 0..2 {
@@ -2539,10 +2762,10 @@ mod tests {
         let files = Files::new();
         let mut app = files.play();
         app.controls = Some(Controls::keyboard_only());
-        assert!(!files.path("a.sav").exists());
+        assert!(!files.save().exists());
         update(&mut app, &egui::Context::default(), &[key(Key::C, true)]);
         assert!(app.assign.is_some() && app.error.is_none());
-        assert_eq!(fs::read(files.path("a.sav")).unwrap(), save(&app));
+        assert_eq!(fs::read(files.save()).unwrap(), save(&app));
     }
 
     #[test]
@@ -2682,7 +2905,7 @@ mod tests {
             .start(&egui::Context::default());
         app.open(&files.path("a.gb"));
         assert!(app.error.is_none());
-        assert_eq!(fs::read(files.path("a.sav")).unwrap(), save(&app));
+        assert_eq!(fs::read(files.save()).unwrap(), save(&app));
     }
 
     #[test]

@@ -289,8 +289,8 @@ fn clock() -> Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cartbox_core_api::{Button, Media, System};
-    use cartbox_gb::Gb;
+    use crate::sets::GameFiles;
+    use cartbox_core_api::Button;
 
     #[test]
     fn only_games_with_a_sensor_are_tilted() {
@@ -299,10 +299,11 @@ mod tests {
             let mut rom = vec![0; 0x8000];
             rom[0x0100..0x0102].copy_from_slice(&[0x18, 0xFE]); // JR -2
             rom[0x0147] = kind;
-            let mut core = Gb.load(Media::Cartridge(rom), &[]).unwrap();
-            let game = folder.path().join("game.gb");
-            let saves =
-                Saves::open(core.as_mut(), None, &game, &folder.path().join("backups")).unwrap();
+            let path = folder.path().join("game.gb");
+            std::fs::write(&path, rom).unwrap();
+            let places = crate::systems::tests::places(folder.path());
+            let (core, saves) =
+                crate::systems::open(&GameFiles::single(path), None, &places).unwrap();
             let session = Session::new(core, saves, Observer::default());
             assert_eq!(session.has_tilt_sensor(), has_tilt);
             let mut game = session.game();

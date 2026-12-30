@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use cartbox_library::write_atomically;
+use cartbox_library::write_with_folder;
 use cartbox_text::{Language, text};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -23,6 +23,8 @@ pub struct Settings {
     pub language: Option<Language>,
     /// ゲームを入れているフォルダ。
     pub games: Option<PathBuf>,
+    /// バックアップを残す場所。選んでいなければ、ゲームと同じ場所。
+    pub backups: Option<PathBuf>,
     /// 画面のコントローラーを出す。
     pub is_controller_shown: bool,
     /// 遊んでいるときの、画面のまわりの本体の色。[`looks::COLORS`] の名前。
@@ -102,7 +104,7 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        write(path, &serde_json::to_vec_pretty(self)?)
+        write_with_folder(path, &serde_json::to_vec_pretty(self)?)
     }
 }
 
@@ -112,14 +114,6 @@ pub fn or_default<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(
 ) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(from)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-/// 置き場のフォルダが無ければ、作ってから書く。
-pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    write_atomically(path, data)
 }
 
 #[cfg(test)]
@@ -137,6 +131,7 @@ mod tests {
         let mut settings = Settings {
             language: Some(Language::Japanese),
             games: Some("/ゲーム".into()),
+            backups: Some("/外付け".into()),
             is_controller_shown: true,
             casing: None,
             is_bare: true,
@@ -154,7 +149,7 @@ mod tests {
         // 知らない項目は、読み飛ばす。
         fs::write(
             &path,
-            r#"{"language": "ja", "games": "/ゲーム", "is_controller_shown": true, "is_bare": true, "new": 1}"#,
+            r#"{"language": "ja", "games": "/ゲーム", "backups": "/外付け", "is_controller_shown": true, "is_bare": true, "new": 1}"#,
         )
         .unwrap();
         // 前の版のファイルには、割り当てと並べ方が無い。

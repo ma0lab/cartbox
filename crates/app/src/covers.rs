@@ -5,12 +5,13 @@ use std::io;
 use std::path::Path;
 
 use cartbox_core_api::Frame;
+use cartbox_library::write_with_folder;
 use cartbox_text::text;
 use eframe::egui::{Rect, Vec2, vec2};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 
-use crate::{labels, settings};
+use crate::labels;
 
 /// 写しの、長いほうの辺の長さ。
 const SIZE: u32 = 512;
@@ -50,7 +51,7 @@ pub fn store_screen(frame: Frame<'_>, range: Rect, to: &Path) -> Result<(), Stri
 /// `pixels` は RGBA。
 fn write(width: u32, height: u32, pixels: &[u8], to: &Path) -> Result<(), String> {
     labels::encode(width, height, pixels)
-        .and_then(|data| settings::write(to, &data))
+        .and_then(|data| write_with_folder(to, &data))
         .map_err(|error| text!("cover.not_saved", error = error))
 }
 

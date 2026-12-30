@@ -548,20 +548,8 @@ pub mod tests {
     #[cfg(unix)]
     mod programs {
         use super::*;
-        use cartbox_test_support::TestFolder;
+        use cartbox_test_support::{TestFolder, wait_for};
         use std::os::unix::fs::PermissionsExt;
-        use std::time::Duration;
-
-        /// `step` が何かを返すまで、くり返す。
-        fn wait_for<T>(mut step: impl FnMut() -> Option<T>) -> T {
-            for _ in 0..5_000 {
-                if let Some(result) = step() {
-                    return result;
-                }
-                thread::sleep(Duration::from_millis(1));
-            }
-            panic!("終わらない");
-        }
 
         fn write(folder: &TestFolder, name: &str, mode: u32, script: &str) {
             let path = folder.path().join(name);

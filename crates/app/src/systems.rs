@@ -2,12 +2,12 @@
 
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cartbox_core_api::{
     CartridgeShape, Core, Disc, HEADER_SIZE, Media, SECTOR_SIZE, System, SystemInfo,
 };
-use cartbox_library::{DiscImage, Saves, backup_folder};
+use cartbox_library::{DiscImage, GamePlace, Places, Saves, content_number};
 use cartbox_text::text;
 
 use crate::sets::GameFiles;
@@ -19,34 +19,33 @@ const DISC_EXTENSION: &str = "cue";
 /// ディスクを見分けるために読むセクター数。
 const IDENTITY_SECTORS: u32 = 32;
 
-/// 拡張子から機種を選び、ゲームとセーブを読み込む。`root` はゲームの置き場、`backups` は全機種のバックアップの置き場。
+/// 拡張子から機種を選び、ゲームとセーブを読み込む。`root` はゲームの置き場。
 /// 組のディスクは、どれから始めても、1枚目のセーブを使う。
 pub fn open(
     files: &GameFiles,
     root: Option<&Path>,
-    backups: &Path,
+    places: &Places,
 ) -> Result<(Box<dyn Core>, Saves), String> {
-    let path = files.first();
-    let (mut core, backups) = start(files, |system, identity| {
-        backup_folder(backups, system, path, identity)
-    })?;
-    let saves =
-        Saves::open(core.as_mut(), root, path, &backups).map_err(|error| error.to_string())?;
-    Ok((core, saves))
+    let system = find(files.first()).ok_or(text!("game.unknown_file"))?;
+    let (mut core, number) = start(system, files)?;
+    let game = GamePlace {
+        system: system.info().id,
+        root,
+        file: files.first(),
+    };
+    let saves = Saves::open(core.as_mut(), places, game, &game.backup_folder(number));
+    Ok((core, saves.map_err(|error| error.to_string())?))
 }
 
 /// セーブを読まずに、ゲームだけを読み込む。
 pub fn load(files: &GameFiles) -> Result<Box<dyn Core>, String> {
-    Ok(start(files, |_, _| PathBuf::new())?.0)
+    let system = find(files.first()).ok_or(text!("game.unknown_file"))?;
+    Ok(start(system, files)?.0)
 }
 
-/// ゲームを読み込む。`backup_folder` には、機種のIDと、ほかのゲームと見分けるための中身を渡し、その結果も返す。
-fn start(
-    files: &GameFiles,
-    backup_folder: impl Fn(&str, &[u8]) -> PathBuf,
-) -> Result<(Box<dyn Core>, PathBuf), String> {
-    let system = find(files.first()).ok_or(text!("game.unknown_file"))?;
-    let (media, backups) = read(files, |identity| backup_folder(system.info().id, identity))?;
+/// ゲームを読み込む。ほかのゲームと見分けるための中身の番号も返す。
+fn start(system: &dyn System, files: &GameFiles) -> Result<(Box<dyn Core>, u32), String> {
+    let (media, number) = read(files)?;
     let mut core = system.load(media, &[]).map_err(|error| error.to_string())?;
     if files.inserted() > 0 {
         // 1枚目が入って始まるので、替えてから電源を入れ直す。
@@ -55,22 +54,19 @@ fn start(
         }
         core.reset();
     }
-    Ok((core, backups))
+    Ok((core, number))
 }
 
-/// ゲームを読む。`backup_folder` には、ほかのゲームと見分けるための中身を渡し、その結果も返す。
-fn read(
-    files: &GameFiles,
-    backup_folder: impl Fn(&[u8]) -> PathBuf,
-) -> Result<(Media, PathBuf), String> {
+/// ゲームを読む。ほかのゲームと見分けるための中身の番号も返す。
+fn read(files: &GameFiles) -> Result<(Media, u32), String> {
     let path = files.first();
     let is_disc = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case(DISC_EXTENSION));
     if !is_disc {
         let data = fs::read(path).map_err(|error| text!("game.unreadable_file", error = error))?;
-        let backups = backup_folder(&data);
-        return Ok((Media::Cartridge(data), backups));
+        let number = content_number(&data);
+        return Ok((Media::Cartridge(data), number));
     }
     let open = |path| DiscImage::open(path).map_err(|error| error.to_string());
     let mut disc = open(path)?;
@@ -82,7 +78,7 @@ fn read(
             identity.extend(sector);
         }
     }
-    let backups = backup_folder(&identity);
+    let number = content_number(&identity);
     let mut discs: Vec<Box<dyn Disc>> = vec![Box::new(disc)];
     for (index, path) in files.others().iter().enumerate() {
         let disc = open(path).map_err(|error| {
@@ -91,7 +87,7 @@ fn read(
         })?;
         discs.push(Box::new(disc));
     }
-    Ok((Media::Discs(discs), backups))
+    Ok((Media::Discs(discs), number))
 }
 
 /// 対応している機種の情報。一覧に並べる順。
@@ -133,7 +129,9 @@ fn find(path: &Path) -> Option<&'static dyn System> {
 pub mod tests {
     use super::*;
     use cartbox_core_api::Input;
+    use cartbox_library::BackupPlace;
     use cartbox_test_support::TestFolder;
+    use std::path::PathBuf;
 
     /// 起動するものが入っていないディスクを置く。
     pub fn put_disc(folder: &Path, name: &str) -> PathBuf {
@@ -154,6 +152,14 @@ pub mod tests {
         assert_eq!(find(Path::new("a.cue")).unwrap().info().id, "ps1");
         assert!(find(Path::new("a.txt")).is_none());
         assert!(find(Path::new("gb")).is_none());
+    }
+
+    /// `folder` の中の、セーブとバックアップの置き場。
+    pub fn places(folder: &Path) -> Places {
+        Places {
+            saves: folder.join("data/saves"),
+            backups: BackupPlace::new(folder.join("data/backups"), None),
+        }
     }
 
     #[test]
@@ -183,7 +189,7 @@ pub mod tests {
     fn systems_tell_where_their_saves_are() {
         let folder = TestFolder::new();
         let disc = put_disc(folder.path(), "a");
-        let (core, _) = open(&GameFiles::single(disc), None, folder.path()).unwrap();
+        let (core, _) = open(&GameFiles::single(disc), None, &places(folder.path())).unwrap();
         let saves: Vec<_> = core.saves().iter().map(|save| save.id).collect();
         assert_eq!(saves, find(Path::new("a.cue")).unwrap().info().saves);
     }
@@ -198,13 +204,13 @@ pub mod tests {
         let files = GameFiles::single(put_disc(&root.join("games/PS1"), "a"));
         // 使えない中身なので、読んだことが、失敗でわかる。
         fs::write(root.join("saves/PS1/a.memcard1.sav"), "1").unwrap();
-        let backups = root.join("backups");
-        let error = open(&files, Some(root), &backups).err().unwrap();
+        let places = places(root);
+        let error = open(&files, Some(root), &places).err().unwrap();
         assert!(
             error.starts_with("Can't use the save “a.memcard1.sav”"),
             "{error}"
         );
-        assert!(open(&files, None, &backups).is_ok());
+        assert!(open(&files, None, &places).is_ok());
     }
 
     #[test]
@@ -223,7 +229,7 @@ pub mod tests {
     fn discs_are_opened_from_the_sheet() {
         let folder = TestFolder::new();
         let path = put_disc(folder.path(), "a");
-        let (mut core, _) = open(&GameFiles::single(path), None, folder.path()).unwrap();
+        let (mut core, _) = open(&GameFiles::single(path), None, &places(folder.path())).unwrap();
         core.run_frame(&Input::default());
         assert!(!core.frame().pixels.is_empty());
         assert!(!core.insert_disc(Some(1)));
@@ -237,13 +243,13 @@ pub mod tests {
         for inserted in [0, 1] {
             let mut files = sets[0].clone();
             files.insert(inserted);
-            let (mut core, saves) = open(&files, None, folder.path()).unwrap();
+            let (mut core, saves) = open(&files, None, &places(folder.path())).unwrap();
             core.run_frame(&Input::default());
             assert!(core.insert_disc(Some(1)) && !core.insert_disc(Some(2)));
             drop(saves);
         }
         fs::remove_file(&discs[1]).unwrap();
-        let error = open(&sets[0], None, folder.path()).err().unwrap();
+        let error = open(&sets[0], None, &places(folder.path())).err().unwrap();
         assert!(error.starts_with("Can't read “G (Disc 2).cue”"), "{error}");
         let advice = "\nRemove disc 2 in “Change look” to start with the rest";
         assert!(error.ends_with(advice), "{error}");
@@ -253,7 +259,9 @@ pub mod tests {
     fn reports_why_a_file_cannot_be_opened() {
         let error = |path: &str| {
             let files = GameFiles::single(path.into());
-            open(&files, None, Path::new("backups")).err().unwrap()
+            open(&files, None, &places(Path::new("無い")))
+                .err()
+                .unwrap()
         };
         assert_eq!(error("a.txt"), "This type of file isn't supported");
         assert!(error("/存在しない/a.gb").starts_with("Can't read the file"));

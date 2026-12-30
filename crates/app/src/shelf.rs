@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cartbox_core_api::{Button, Buttons, CartridgeShape, Frame, SystemInfo};
-use cartbox_library::{find_games, name_order, saved_at};
+use cartbox_library::{GamePlace, find_games, name_order};
 use cartbox_text::{get, text};
 use eframe::egui::emath::{GuiRounding, TSTransform, ease_in_ease_out};
 use eframe::egui::epaint::RectShape;
@@ -37,7 +37,7 @@ use crate::slot::{Slot, Step};
 use crate::tool::{Added, Event, Listed, Listing, Tool};
 use crate::trim::Trim;
 use crate::widgets::{WHOLE, draw_elided, draw_text, draw_white_button, elided, emblem};
-use crate::{board, covers, disc, labels, picker, scenery, shell, systems};
+use crate::{board, covers, disc, folders, labels, picker, scenery, shell, systems};
 
 /// カセットの1ミリを、何ポイントで描くか。
 pub const SCALE: f32 = 2.5;
@@ -173,6 +173,8 @@ pub struct Shelf {
     labels: Option<PathBuf>,
     /// 自分で選んだラベルの画像の置き場。
     covers: Option<PathBuf>,
+    /// 全機種のセーブのフォルダ。
+    saves: Option<PathBuf>,
     /// 選んでいるカセットの番号。
     selected: usize,
     reveal: Reveal,
@@ -203,6 +205,7 @@ impl Shelf {
             sets: SetRecords::load(data.join("discs.json")),
             labels: Some(data.join("labels")),
             covers: Some(data.join("covers")),
+            saves: Some(folders::saves(data)),
             ..Self::default()
         }
     }
@@ -678,11 +681,13 @@ impl Shelf {
         self.selected = index;
         self.reveal = self.reveal.max(Reveal::Sideways);
         let cartridge = &self.cartridges[index];
-        let saved_at = saved_at(
-            self.folder.as_deref(),
-            cartridge.path(),
-            cartridge.system.saves,
-        );
+        let game = GamePlace {
+            system: cartridge.system.id,
+            root: self.folder.as_deref(),
+            file: cartridge.path(),
+        };
+        let saves = self.saves.as_deref().unwrap_or(Path::new(""));
+        let saved_at = game.saved_at(saves, cartridge.system.saves);
         self.details = Some(Details::new(index, corner, saved_at));
     }
 
