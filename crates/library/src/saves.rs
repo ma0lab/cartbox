@@ -1,5 +1,6 @@
 //! 遊んでいるゲームのセーブを、ファイルに保存する。
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -83,6 +84,27 @@ impl GamePlace<'_> {
         Path::new(self.system).join(self.numbered_name(number))
     }
 
+    /// `top` の中の、このゲームだけのフォルダ。ゲームは、セーブと同じように見分ける。
+    ///
+    /// 最初のものを使う。続きは、前の置き場や、置き場を選ぶ前に使っていたかもしれないもの。
+    pub fn folders_in(&self, top: &Path, earlier_roots: &[PathBuf]) -> Vec<PathBuf> {
+        let top = top.join(self.system);
+        let stem = self.file.file_stem().unwrap_or_default();
+        let folder = |root: &Path| Some(top.join(self.inside_root(root)?).join(stem));
+        let earlier = earlier_roots.iter().map(PathBuf::as_path);
+        let earlier = earlier.filter(|root| self.may_be_in(root) && !self.is_anothers(root));
+        let mut folders: Vec<_> = self
+            .root
+            .into_iter()
+            .chain(earlier)
+            .filter_map(folder)
+            .collect();
+        folders.push(top.join(self.apart_name()));
+        let mut seen = BTreeSet::new();
+        folders.retain(|folder| seen.insert(folder.clone()));
+        folders
+    }
+
     /// `ゲーム [cbf43926]` の形の名前。
     fn numbered_name(&self, number: u32) -> String {
         let stem = self.file.file_stem().unwrap_or_default();
@@ -125,9 +147,7 @@ impl GamePlace<'_> {
 
     /// 置き場が `root` だったときのセーブを、いまの置き場では、同じ名前の別のゲームが使うか。
     fn is_anothers(&self, root: &Path) -> bool {
-        let inside = self.inside(&root.join(GAMES_FOLDER));
-        let inside = inside.or_else(|| self.inside(root));
-        let (Some(now), Some(inside)) = (self.root, inside) else {
+        let (Some(now), Some(inside)) = (self.root, self.inside_root(root)) else {
             return false;
         };
         let own = self.folder();
@@ -148,23 +168,30 @@ impl GamePlace<'_> {
         is_inside(std::path::absolute(self.file).ok()) || is_inside(self.folder())
     }
 
-    /// 置き場が `root` のときのセーブ。外にあれば `None`。
+    /// 置き場 `root` の中の、ゲームのあるフォルダの場所。外にあれば `None`。
     ///
     /// `games` の中と外は、同じ場所とみなす。ゲームを `games` に移しても、続きから遊べる。
+    fn inside_root(&self, root: &Path) -> Option<PathBuf> {
+        self.inside(&root.join(GAMES_FOLDER))
+            .or_else(|| self.inside(root))
+    }
+
+    /// 置き場が `root` のときのセーブ。外にあれば `None`。
     fn save_in(&self, root: &Path, places: &Places, id: &str) -> Option<PathBuf> {
-        let inside = self
-            .inside(&root.join(GAMES_FOLDER))
-            .or_else(|| self.inside(root))?;
-        let folder = places.saves.join(self.system).join(inside);
+        let folder = places.saves.join(self.system).join(self.inside_root(root)?);
         Some(folder.join(self.save_name(id)))
     }
 
-    /// 置き場の外にあるときのセーブ。同じ名前のゲームとは、ファイルの場所の番号で分ける。
-    fn apart_save(&self, places: &Places, id: &str) -> PathBuf {
+    /// 置き場の外にあるときの名前。同じ名前のゲームとは、ファイルの場所の番号で分ける。
+    fn apart_name(&self) -> String {
         let folder = self.folder().unwrap_or_default();
         let path = folder.join(self.file.file_name().unwrap_or_default());
-        let name = self.numbered_name(content_number(path.as_os_str().as_encoded_bytes()));
-        let name = format!("{name}.{}", extension(id));
+        self.numbered_name(content_number(path.as_os_str().as_encoded_bytes()))
+    }
+
+    /// 置き場の外にあるときのセーブ。
+    fn apart_save(&self, places: &Places, id: &str) -> PathBuf {
+        let name = format!("{}.{}", self.apart_name(), extension(id));
         places.saves.join(self.system).join(name)
     }
 
@@ -1159,6 +1186,37 @@ mod tests {
         assert_eq!(play("後/games", "後/games/GB/a.gb", [7, 7]), [6, 6]);
         assert_eq!(play("前", "前/2周目/a.gb", [8, 8]), [2, 2]);
         assert_eq!(play("後", "前/2周目/a.gb", [9, 9]), [3, 3]);
+    }
+
+    #[test]
+    fn folders_of_games_are_told_apart_like_saves() {
+        let files = Files::new();
+        for folder in ["前/games/GB", "前/2周目", "後/games/GB"] {
+            fs::create_dir_all(files.path(folder)).unwrap();
+        }
+        let folder = |root: &str, file: &str| {
+            let (root, file) = (files.path(root), files.path(file));
+            let folders = place(Some(&root), &file).folders_in(Path::new("top"), &[]);
+            folders[0].clone()
+        };
+        let first = folder("前", "前/games/GB/a.gb");
+        assert!(first.starts_with("top") && first.ends_with("GB/a"));
+        // 置き場を移しても、同じゲーム。
+        assert_eq!(folder("後", "後/games/GB/a.gb"), first);
+        assert_ne!(folder("前", "前/2周目/a.gb"), first);
+        assert_ne!(folder("前", "前/games/GB/b.gb"), first);
+        // 置き場の外にある、同じ名前のゲーム。
+        let outside = ["前/games/GB/a.gb", "前/2周目/a.gb"].map(|file| folder("後", file));
+        assert!(outside[0] != first && outside[0] != outside[1]);
+
+        // 置き場を、中のフォルダに選び直しても、前のものが分かる。
+        let (root, file) = (files.path("前/games/GB"), files.path("前/games/GB/a.gb"));
+        let earlier = [files.path("前")];
+        let folders = place(Some(&root), &file).folders_in(Path::new("top"), &earlier);
+        assert!(folders[0] != first && folders.contains(&first));
+        // 選ぶ前に遊んだものも分かる。
+        let before = place(None, &file).folders_in(Path::new("top"), &[]);
+        assert!(before.len() == 1 && folders.contains(&before[0]));
     }
 
     /// 置き場を、上や中のフォルダに選び直しても、続きから始まる。戻しても、同じセーブを使う。

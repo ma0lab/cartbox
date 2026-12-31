@@ -17,6 +17,10 @@ const CASING: &str = "black";
 /// 前に選んでいた置き場を、覚えておく数。
 const EARLIER_GAMES: usize = 10;
 
+/// 動画1本の長さに選べるもの（分）。
+pub const VIDEO_MINUTES: [u16; 6] = [10, 15, 20, 30, 45, 60];
+const USUAL_VIDEO_MINUTES: u16 = 30;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -30,6 +34,9 @@ pub struct Settings {
     pub earlier_games: Vec<PathBuf>,
     /// バックアップを残す場所。選んでいなければ、ゲームと同じ場所。
     pub backups: Option<PathBuf>,
+    /// 作った動画を保存する場所。選んでいなければ、バックアップと同じ場所。
+    #[serde(deserialize_with = "or_default")]
+    pub videos: Option<PathBuf>,
     /// 画面のコントローラーを出す。
     pub is_controller_shown: bool,
     /// 遊んでいるときの、画面のまわりの本体の色。[`looks::COLORS`] の名前。
@@ -40,6 +47,9 @@ pub struct Settings {
     pub is_fullscreen: bool,
     /// ゲームパッドの割り当て。
     pub gamepad: Mapping,
+    /// 動画1本の長さ（分）。
+    #[serde(deserialize_with = "or_default")]
+    pub video_minutes: Option<u16>,
     /// 棚の並べ方。
     #[serde(deserialize_with = "or_default")]
     pub shelf: View,
@@ -58,6 +68,13 @@ impl Settings {
     pub fn casing(&self) -> usize {
         let chosen = self.casing.as_deref().and_then(looks::find_color);
         chosen.or_else(|| looks::find_color(CASING)).unwrap_or(0)
+    }
+
+    /// 動画1本の長さ（分）。[`VIDEO_MINUTES`] のどれか。
+    pub fn video_minutes(&self) -> u16 {
+        let chosen = self.video_minutes;
+        let chosen = chosen.filter(|minutes| VIDEO_MINUTES.contains(minutes));
+        chosen.unwrap_or(USUAL_VIDEO_MINUTES)
     }
 
     /// ゲームの置き場を変え、前のものを覚えておく。
@@ -92,6 +109,12 @@ impl Settings {
                 None => text!("log.backups_with_games").to_owned(),
             });
         }
+        if self.videos != before.videos {
+            changes.push(match &self.videos {
+                Some(folder) => text!("log.videos_changed", folder = folder.display()),
+                None => text!("log.videos_with_backups").to_owned(),
+            });
+        }
         if let Some(language) = self.language.filter(|_| self.language != before.language) {
             changes.push(text!("log.language_changed", name = language.name()));
         }
@@ -115,6 +138,10 @@ impl Settings {
         }
         if self.is_fullscreen != before.is_fullscreen {
             changes.push(turned(text!("settings.fullscreen"), self.is_fullscreen));
+        }
+        if self.video_minutes() != before.video_minutes() {
+            let minutes = self.video_minutes();
+            changes.push(text!("log.video_length_changed", minutes = minutes));
         }
         if self.gamepad != before.gamepad {
             changes.push(text!("log.assign_changed").to_owned());
@@ -167,11 +194,13 @@ mod tests {
             games: Some("/ゲーム".into()),
             earlier_games: vec!["/前のゲーム".into()],
             backups: Some("/外付け".into()),
+            videos: Some("/動画".into()),
             is_controller_shown: true,
             casing: None,
             is_bare: true,
             is_fullscreen: false,
             gamepad: Mapping::default(),
+            video_minutes: Some(45),
             shelf: View {
                 tab: Tab::System("gba".to_owned()),
                 order: Order::Name,
@@ -189,7 +218,10 @@ mod tests {
         // 前の版のファイルには、割り当てと並べ方が無い。
         settings.gamepad = Mapping::default();
         settings.shelf = View::default();
+        settings.video_minutes = None;
+        settings.videos = None;
         assert_eq!(Settings::load(&path), settings);
+        assert_eq!(settings.video_minutes(), USUAL_VIDEO_MINUTES);
         fs::write(&path, "{").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
     }

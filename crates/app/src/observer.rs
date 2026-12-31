@@ -7,7 +7,7 @@ use cartbox_core_api::{Core, Input};
 use cartbox_text::text;
 
 use crate::journal::{Journal, Kind};
-use crate::recording::{Recorder, checksum, second};
+use crate::recording::{Recorder, checksum, frame_length, second};
 
 /// 画面がこの回数だけ続けて同じなら、止まったかもしれないとみなす。1回は、約1秒。
 const STILL_CHECKS: u32 = 10;
@@ -21,8 +21,11 @@ const LATE_INTERVAL: Duration = Duration::from_secs(30);
 pub struct Observer {
     journal: Journal,
     recorder: Option<Recorder>,
-    /// 進めたフレームの数。
+    /// 記録に書けなくなったことを知らせる文。遊んでいる人に知らせる側が取り出す。
+    pub recording_error: Option<String>,
+    /// 進めたフレームの数と、その長さ。
     frames: u64,
+    played: Duration,
     /// 次に画面を確かめるフレーム。
     next_check: u64,
     /// 前に確かめたときの、画面の中身。
@@ -62,13 +65,13 @@ impl Observer {
     /// フレームを進めた後に呼ぶ。
     pub fn after(&mut self, core: &dyn Core) {
         self.frames += 1;
+        // フレームの速さは、途中で変わることがある。
+        self.played += frame_length(core);
         if self.frames < self.next_check {
             return;
         }
-        // フレームの速さは、途中で変わることがある。
         self.next_check = self.frames + second(core);
-        let (frames, screen) = (self.frames, checksum(core));
-        self.record(|recorder| recorder.screen(frames, screen));
+        let screen = self.record_screen(core);
         if self.screen.replace(screen) != Some(screen) {
             self.still_checks = 0;
             return;
@@ -79,6 +82,20 @@ impl Observer {
             let text = text!("log.still", seconds = STILL_CHECKS);
             self.journal.write_with(Kind::Notice, text, core.status());
         }
+    }
+
+    /// 遊び終えたときに呼ぶ。前に確かめたあとの分も、記録の長さに入れる。
+    pub fn finish(&mut self, core: &dyn Core) {
+        if self.frames > 0 {
+            self.record_screen(core);
+        }
+    }
+
+    /// いまの画面を記録し、その中身を確かめる値を返す。
+    fn record_screen(&mut self, core: &dyn Core) -> u32 {
+        let (frames, played, screen) = (self.frames, self.played, checksum(core));
+        self.record(|recorder| recorder.screen(frames, played, screen));
+        screen
     }
 
     pub fn insert_disc(&mut self, index: usize) {
@@ -118,6 +135,7 @@ impl Observer {
             thread::spawn(move || drop(recorder));
             let text = text!("log.recording_stopped", error = error);
             self.journal.write(Kind::Notice, text);
+            self.recording_error = Some(text!("video.recording_stopped", error = error));
         }
     }
 }

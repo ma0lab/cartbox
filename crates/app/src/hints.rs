@@ -2,9 +2,11 @@
 
 use cartbox_core_api::Button;
 use cartbox_text::text;
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2,
+};
 
-use crate::colors::{INK, TEXT};
+use crate::colors::{FAINT, FLOOR, INK, TEXT};
 use crate::mapping::Mapping;
 use crate::widgets::text_width;
 
@@ -13,6 +15,10 @@ const CAP_HEIGHT: f32 = 19.0;
 /// キーの形の、文字の左右の余白。
 const CAP_PADDING: f32 = 6.0;
 const GAP: f32 = 5.0;
+/// 案内と案内の間。
+const SPACE: f32 = 22.0;
+/// [`Footer`] の左右の余白。
+pub const MARGIN: f32 = 26.0;
 
 const CAP: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEE);
 const CAP_EDGE: Color32 = Color32::from_rgb(0x8A, 0x90, 0xA0);
@@ -112,4 +118,59 @@ impl Hint<'_> {
         let font = FontId::proportional(SIZE);
         painter.text(left, Align2::LEFT_CENTER, self.text, font, color);
     }
+}
+
+/// 画面の下の端に、左から並べる案内と、右の端に出す「もどる」。
+pub struct Footer<'a> {
+    ui: &'a Ui,
+    area: Rect,
+    /// 次の案内の、左の端。
+    left: Pos2,
+}
+
+impl<'a> Footer<'a> {
+    pub fn new(ui: &'a Ui, area: Rect) -> Self {
+        ui.painter().rect_filled(area, 0.0, FLOOR);
+        Self {
+            ui,
+            area,
+            left: area.left_center() + vec2(MARGIN, 0.0),
+        }
+    }
+
+    pub fn add(&mut self, caps: &[Cap], text: &'static str) {
+        let hint = Hint { caps, text };
+        hint.draw(self.ui.painter(), self.left, FAINT);
+        self.left.x += hint.width(self.ui.painter()) + SPACE;
+    }
+
+    /// 押せる案内を足し、クリックされたかを返す。
+    pub fn add_button(&mut self, caps: &[Cap], text: &'static str) -> bool {
+        let hint = Hint { caps, text };
+        let left = self.left;
+        let right = left.x + hint.width(self.ui.painter());
+        self.left.x = right + SPACE;
+        self.show_button(self.area.with_min_x(left.x).with_max_x(right), left, &hint)
+    }
+
+    /// 右の端に、前に戻る案内を出し、クリックされたかを返す。
+    pub fn show_back(&self, text: &'static str, gamepad: Option<&Mapping>) -> bool {
+        let caps = [Cap::of(Button::South, "Z", gamepad)];
+        let hint = Hint { caps: &caps, text };
+        let place = back_place(self.area, hint.width(self.ui.painter()));
+        self.show_button(place, place.left_center() + vec2(MARGIN, 0.0), &hint)
+    }
+
+    fn show_button(&self, place: Rect, left: Pos2, hint: &Hint<'_>) -> bool {
+        let id = self.ui.id().with(("hint", hint.text));
+        let response = self.ui.interact(place, id, Sense::CLICK);
+        let ink = if response.hovered() { TEXT } else { FAINT };
+        hint.draw(self.ui.painter(), left, ink);
+        response.clicked()
+    }
+}
+
+/// 「もどる」を押せる範囲。`width` は、その文字の幅。
+pub fn back_place(area: Rect, width: f32) -> Rect {
+    area.with_min_x(area.right() - width - 2.0 * MARGIN)
 }

@@ -56,17 +56,17 @@ impl<T: Clone + Default + PartialEq + Serialize + DeserializeOwned> Records<T> {
 }
 
 /// 壊れたファイルは、名前を変えて残す。読めない・残せないときは、上書きしないよう失敗にする。
-fn read<T: DeserializeOwned>(path: &Path) -> io::Result<BTreeMap<String, T>> {
+pub fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     let data = match fs::read(path) {
         Ok(data) => data,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
         Err(error) => return Err(error),
     };
     if let Ok(records) = serde_json::from_slice(&data) {
         return Ok(records);
     }
     fs::rename(path, path.with_extension("json.bak"))?;
-    Ok(BTreeMap::new())
+    Ok(T::default())
 }
 
 #[cfg(test)]

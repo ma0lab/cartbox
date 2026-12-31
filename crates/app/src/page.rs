@@ -554,7 +554,7 @@ fn show_words<'a>(
 }
 
 /// 半径 `radius` の、チェックの印。
-fn draw_check(painter: &Painter, center: Pos2, radius: f32) {
+pub fn draw_check(painter: &Painter, center: Pos2, radius: f32) {
     painter.circle_filled(center, radius, GOOD);
     let points = [vec2(-0.43, 0.03), vec2(-0.13, 0.35), vec2(0.45, -0.33)];
     let points = points.map(|point| center + point * radius).to_vec();

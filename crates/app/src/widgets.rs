@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
-    Align, Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Response, Shape, Stroke, Vec2,
-    pos2, vec2,
+    Align, Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Response, Shape, Stroke,
+    TextureFilter, TextureOptions, Vec2, pos2, vec2,
 };
 
 use crate::colors::{AMBER, INK, TEXT};
@@ -13,6 +13,9 @@ use crate::scenery::glow;
 
 /// 絵の全体。
 pub const WHOLE: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+/// 大きい画像を縮めて出しても、ざらつかないようにする。
+pub const SMOOTH: TextureOptions =
+    TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear));
 
 /// 白い丸ボタンの背景。
 pub fn draw_white_button(painter: &Painter, area: Rect, is_hovered: bool) {

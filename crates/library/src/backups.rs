@@ -275,7 +275,7 @@ fn disk(_: &Path) -> Option<u64> {
 /// 場所が見つかるか。外したディスクの名前のフォルダだけが残っているときは、見つからないとみなす。
 ///
 /// 同じ名前の別のディスクとは、見分けない。
-fn is_connected(folder: &Path) -> bool {
+pub fn is_connected(folder: &Path) -> bool {
     // リンクを選んだときは、リンク先で確かめる。
     fs::canonicalize(folder)
         .is_ok_and(|folder| folder.is_dir() && !is_left_behind(Path::new("/Volumes"), &folder))

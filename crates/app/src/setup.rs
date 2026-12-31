@@ -9,9 +9,9 @@ use eframe::egui::{
     StrokeKind, Ui, pos2, vec2,
 };
 
-use crate::colors::{FAINT, FLOOR, HIGHLIGHT, INK, PANEL, TEXT};
+use crate::colors::{FAINT, HIGHLIGHT, INK, PANEL, TEXT};
 use crate::controls::{is_decided, is_newly_pressed};
-use crate::hints::{Cap, Hint};
+use crate::hints::{Cap, Footer};
 use crate::icons::Icon;
 use crate::mapping::Mapping;
 use crate::scenery::draw_wall;
@@ -24,7 +24,6 @@ const TEXT_WIDTH: f32 = 570.0;
 /// 詰めても、文字はこれより小さくしない。
 const LEAST_TEXT: f32 = 0.78;
 const FOOTER_HEIGHT: f32 = 46.0;
-const FOOTER_MARGIN: f32 = 26.0;
 /// カードの幅の上限と、ウィンドウの端との間。
 const CARD_WIDTH: f32 = 540.0;
 const MARGIN: f32 = 20.0;
@@ -357,43 +356,19 @@ fn show_card(
 
 /// 操作の案内を出す。「もどる」が押されたら `true`。
 fn show_hints(ui: &Ui, layout: &Layout, gamepad: Option<&Mapping>, can_go_back: bool) -> bool {
-    let painter = ui.painter();
-    let area = layout.footer;
-    painter.rect_filled(area, 0.0, FLOOR);
-    let arrows = match gamepad {
-        Some(_) => vec![Cap::Pad(Button::Up)],
-        None => ["↑", "↓"].map(Cap::Key).to_vec(),
-    };
-    let mut left = area.left_center() + vec2(FOOTER_MARGIN, 0.0);
-    for (caps, text) in [
-        (arrows, text!("hint.choose")),
-        (
-            vec![Cap::of(Button::East, "X", gamepad)],
-            text!("hint.decide"),
-        ),
-    ] {
-        let hint = Hint { caps: &caps, text };
-        hint.draw(painter, left, FAINT);
-        left.x += hint.width(painter) + 22.0;
+    let mut footer = Footer::new(ui, layout.footer);
+    match gamepad {
+        Some(_) => footer.add(&[Cap::Pad(Button::Up)], text!("hint.choose")),
+        None => footer.add(&["↑", "↓"].map(Cap::Key), text!("hint.choose")),
     }
-    if !can_go_back {
-        return false;
-    }
-    let caps = [Cap::of(Button::South, "Z", gamepad)];
-    let hint = Hint {
-        caps: &caps,
-        text: text!("common.back"),
-    };
-    let place = area.with_min_x(area.right() - hint.width(painter) - 2.0 * FOOTER_MARGIN);
-    let response = ui.interact(place, ui.id().with("back"), Sense::CLICK);
-    let ink = if response.hovered() { TEXT } else { FAINT };
-    hint.draw(painter, place.left_center() + vec2(FOOTER_MARGIN, 0.0), ink);
-    response.clicked()
+    footer.add(&[Cap::of(Button::East, "X", gamepad)], text!("hint.decide"));
+    can_go_back && footer.show_back(text!("common.back"), gamepad)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hints;
     use crate::widgets::text_width;
     use eframe::egui::{Event, Modifiers, PointerButton, RawInput, Vec2};
 
@@ -504,7 +479,7 @@ mod tests {
             assert_eq!(screen.click(center), Some(Change::PickBackups));
             let keep = center + vec2(0.0, 51.0);
             assert_eq!(screen.click(keep), Some(Change::KeepBackups));
-            let back = layout.footer.right_center() - vec2(FOOTER_MARGIN + 5.0, 0.0);
+            let back = layout.footer.right_center() - vec2(hints::MARGIN + 5.0, 0.0);
             assert_eq!(screen.click(back), None);
             assert!(matches!(screen.setup.page, Page::Games));
         }

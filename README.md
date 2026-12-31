@@ -17,6 +17,7 @@ Made by one game lover, for game lovers.
 - Works with saves dumped from your own cartridges
 - A dated backup every time your save changes, on another disk if you like
 - Clock cartridges, Game Boy tilt cartridges, and multi-disc PlayStation games
+- Everything you play is remembered as you go, ready to become a series of 30-minute videos
 - Xbox controllers, with button remapping
 - Built-in BIOS, so you don't need the original
 - English and Japanese
@@ -80,6 +81,8 @@ Give it the game's name: `<game>.sav`, or `<game>.memcard1.sav` for PlayStation.
 
 Every time your save changes, a dated copy goes into a `cartbox-backups` folder where your games are. You can pick another place in Settings.
 If that disk isn't connected, backups wait on your computer and are copied over once it is.
+
+Videos you make go into a `cartbox-videos` folder in the same place, unless you pick another one.
 
 ## Development
 

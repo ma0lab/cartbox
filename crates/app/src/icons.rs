@@ -9,6 +9,7 @@ pub enum Icon {
     /// ノートパソコン。
     Computer,
     Play,
+    Film,
     Power,
     Sound,
     Screen,
@@ -64,6 +65,12 @@ impl Icon {
                 let screen = Rect::from_center_size(at([0.0, -0.18]), vec2(2.18, 1.36) * radius);
                 painter.rect_stroke(screen, radius * 0.18, stroke, StrokeKind::Middle);
                 line(&[[-1.45, 0.82], [1.45, 0.82]]);
+            }
+            Self::Film => {
+                // 画面の中に、再生の三角。
+                let body = Rect::from_center_size(center, vec2(2.2, 1.6) * radius);
+                painter.rect_stroke(body, radius * 0.3, stroke, StrokeKind::Middle);
+                fill(&[[-0.3, -0.42], [0.45, 0.0], [-0.3, 0.42]]);
             }
             Self::Play => fill(&[[-0.6, -0.85], [0.9, 0.0], [-0.6, 0.85]]),
             Self::Power => {
