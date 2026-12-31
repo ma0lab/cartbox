@@ -27,6 +27,7 @@ use crate::icons::Icon;
 use crate::journal::Journal;
 use crate::looks::{COLORS, Look, Looks, Shell};
 use crate::marquee::{Marquee, Phase};
+use crate::movie;
 use crate::page::{self, Viewer};
 use crate::playtime::{self, Playtimes};
 use crate::records::Records;
@@ -37,7 +38,7 @@ use crate::slot::{Slot, Step};
 use crate::tool::{Added, Event, Listed, Listing, Tool};
 use crate::trim::Trim;
 use crate::widgets::{
-    WHOLE, draw_elided, draw_text, draw_white_button, elided, emblem, text_width,
+    SMOOTH, WHOLE, draw_elided, draw_text, draw_white_button, elided, emblem, text_width,
 };
 use crate::{board, covers, disc, labels, picker, scenery, shell, systems};
 
@@ -63,7 +64,7 @@ const NAME_PADDING: f32 = 11.0;
 /// 差さっているカセットの、口から出ている高さ。
 pub const SHOWN: f32 = 48.0;
 /// 本体の右側に出す、ボタンの数の上限。
-pub const CONSOLE_BUTTONS: usize = 2;
+pub const CONSOLE_BUTTONS: usize = 2 + movie::IS_AVAILABLE as usize;
 /// 抜き差しするカセットの下の端と、口とのすき間。
 const ABOVE: f32 = 12.0;
 /// 置き場を読めなかったときに、読み直すまでの時間。
@@ -78,9 +79,6 @@ const STACK_STEPS: [Vec2; 2] = [vec2(13.0, -9.0), vec2(9.0, -6.5)];
 const STACK_SHRINK: f32 = 12.0;
 
 const LABEL_BAND: Color32 = Color32::from_rgb(0xC4, 0xC5, 0xCA);
-/// 自分の画像は大きいので、縮めて出しても、ざらつかないようにする。
-const SMOOTH: TextureOptions =
-    TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
 
 /// 次に出すときの、一覧の動かし方。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -106,6 +104,8 @@ pub enum Request {
     Added(Added),
     /// 見た目を変えているカセットの、ラベルに貼る画像を選ぶ。
     ChoosePicture,
+    /// 遊んだものを動画にする画面を開く。
+    Videos,
     /// 設定の画面を開く。
     Settings,
     /// 失敗を知らせる。
@@ -359,6 +359,11 @@ impl Shelf {
         }
     }
 
+    /// 置き場を読めないままか。
+    pub fn is_disconnected(&self) -> bool {
+        self.failed_at.is_some()
+    }
+
     /// 置き場を読めないまま、読み直す時期が来たか。
     pub fn needs_retry(&self) -> bool {
         self.failed_at.is_some_and(|at| at.elapsed() >= RETRY)
@@ -395,6 +400,12 @@ impl Shelf {
     pub fn name(&self, game: &Path) -> String {
         let cartridge = self.position(game).map(|index| &self.cartridges[index]);
         cartridge.map_or_else(|| sets::stem(game), |cartridge| cartridge.name().to_owned())
+    }
+
+    /// 棚に出している名前と、ゲームのファイル。
+    pub fn all_files(&self) -> impl Iterator<Item = (&str, &GameFiles)> {
+        let cartridges = self.cartridges.iter();
+        cartridges.map(|cartridge| (cartridge.name(), &cartridge.files))
     }
 
     /// `game` のカセットの番号。組の、どのディスクでもよい。
@@ -865,7 +876,15 @@ impl Shelf {
                 // 足し終わったことと失敗は、1回しか届かない。
                 request = request.take().or(Some(Request::Settings));
             }
-            self.show_tool_button(ui, console, 1);
+            let mut place = 1;
+            if movie::IS_AVAILABLE {
+                let name = text!("video.title");
+                if console.show_button(ui, place, Icon::Film, name, self.slot.is_on()) {
+                    request = request.take().or(Some(Request::Videos));
+                }
+                place += 1;
+            }
+            self.show_tool_button(ui, console, place);
         });
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
@@ -3355,6 +3374,18 @@ mod tests {
         let context = egui::Context::default();
         let at = console().button(0);
         assert_eq!(click(&mut shelf, &context, at), Some(Request::Settings));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_console_button_opens_the_videos() {
+        let folder = TestFolder::new();
+        fs::write(folder.path().join("a.gb"), "").unwrap();
+        let mut shelf = Shelf::default();
+        shelf.load(folder.path()).unwrap();
+        let context = egui::Context::default();
+        let at = console().button(1);
+        assert_eq!(click(&mut shelf, &context, at), Some(Request::Videos));
     }
 
     #[test]

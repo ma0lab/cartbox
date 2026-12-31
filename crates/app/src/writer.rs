@@ -2,14 +2,37 @@
 
 use std::fs::File;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
 use cartbox_text::text;
+use chrono::{DateTime, Local, TimeDelta};
+
+/// 始めた時刻を名前にするときの形。
+pub const STARTED: &str = "%Y-%m-%d %H.%M.%S";
 /// 書き終わるのを待つ時間の上限。ディスクが応答しなくても、固まらないようにする。
 const FLUSH_LIMIT: Duration = Duration::from_secs(1);
+
+/// `folder` に、いまの時刻の名前のファイルを、`create` で作る。
+/// 同じ時刻に始めたものがあれば、その後の時刻にする。
+pub fn create_dated<T>(
+    folder: &Path,
+    extension: &str,
+    create: impl Fn(&Path) -> io::Result<T>,
+) -> io::Result<(DateTime<Local>, PathBuf, T)> {
+    let mut now = Local::now();
+    loop {
+        let path = folder.join(format!("{}.{extension}", now.format(STARTED)));
+        match create(&path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                now += TimeDelta::seconds(1);
+            }
+            created => return Ok((now, path, created?)),
+        }
+    }
+}
 
 enum Order {
     Write(Vec<u8>),
@@ -29,6 +52,14 @@ impl Writer {
         let (sender, orders) = channel();
         thread::spawn(move || write(file, &orders));
         Ok(Self { orders: sender })
+    }
+
+    /// 書けなくなったもの。
+    #[cfg(test)]
+    pub fn broken() -> Self {
+        Self {
+            orders: channel().0,
+        }
     }
 
     /// 前に書けなくなっていれば失敗する。

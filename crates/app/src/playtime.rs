@@ -21,6 +21,21 @@ fn in_words(seconds: u64) -> Option<String> {
     }
 }
 
+/// 秒まで伝える言い方。1時間を超えたら、分までにする。
+pub fn length_in_words(seconds: u64) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, seconds) => text!("playtime.seconds", seconds = seconds),
+        (minutes @ 1..60, seconds) => {
+            text!(
+                "playtime.with_seconds",
+                minutes = minutes,
+                seconds = seconds
+            )
+        }
+        _ => in_words(seconds).unwrap_or_default(),
+    }
+}
+
 /// 1分に満たないことも伝える言い方。遊んでいなければ `None`。
 pub fn total_in_words(seconds: u64) -> Option<String> {
     let short = || text!("playtime.short").to_owned();
@@ -65,6 +80,18 @@ mod tests {
             (11_520, Some("3 hr 12 min")),
         ] {
             assert_eq!(in_words(seconds).as_deref(), expected, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn lengths_are_written_in_words() {
+        for (seconds, expected) in [
+            (9, "9 sec"),
+            (163, "2 min 43 sec"),
+            (3_600, "1 hr"),
+            (3_725, "1 hr 2 min"),
+        ] {
+            assert_eq!(length_in_words(seconds), expected);
         }
     }
 

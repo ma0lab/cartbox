@@ -12,6 +12,7 @@ mod covers;
 mod customize;
 mod details;
 mod disc;
+mod film;
 mod folders;
 mod font;
 mod gamepads;
@@ -26,10 +27,12 @@ mod looks;
 mod mapping;
 mod marquee;
 mod menu;
+mod movie;
 mod observer;
 mod pacing;
 mod page;
 mod picker;
+mod plays;
 mod playtime;
 mod popup;
 mod preferences;
@@ -38,6 +41,7 @@ mod recording;
 mod records;
 mod scenery;
 mod screens;
+mod series;
 mod session;
 mod sets;
 mod settings;
@@ -52,16 +56,18 @@ mod systems;
 mod tilt;
 mod tool;
 mod trim;
+mod videos;
 mod volume;
 mod widgets;
 mod writer;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use assign::{Assign, Change};
 use cartbox_core_api::{Button, Buttons, Input};
-use cartbox_library::{BackupPlace, Places};
+use cartbox_library::{BackupPlace, GamePlace, Places};
 use cartbox_text::{Language, get, language, set_language, text};
 use controls::{Controls, is_newly_pressed};
 use eframe::egui::{self, Vec2, vec2};
@@ -73,6 +79,7 @@ use observer::Observer;
 use preferences::{Preferences, Section};
 use recording::Recorder;
 use screens::{Scene, Screens, Shown};
+use series::Series;
 use session::Session;
 use sets::GameFiles;
 use settings::Settings;
@@ -80,6 +87,7 @@ use setup::Setup;
 use shelf::{Request, Shelf};
 use tool::Added;
 use trim::Trim;
+use videos::Videos;
 use volume::Volume;
 
 /// 失敗を表示しておく時間。
@@ -185,6 +193,8 @@ struct App {
     setup: Option<Setup>,
     /// 設定の画面。出している間は、ゲームを止める。
     preferences: Option<Preferences>,
+    /// 遊んだものを動画にする画面。棚の代わりに出す。
+    videos: Option<Videos>,
     /// 遊んでいる途中のメニュー。出している間は、ゲームを止める。
     menu: Option<Menu>,
     /// ゲームを始めた時刻。始めたときの案内が消えたら `None`。
@@ -197,6 +207,8 @@ struct App {
     fitted: Option<Fitted>,
     /// 遊んでいるゲームのファイル。`session` があるときだけ使う。
     game: GameFiles,
+    /// 遊んでいるゲームの、操作の記録。残せなければ `None`。
+    recording: Option<PathBuf>,
     screens: Screens,
     volume: Volume,
     /// 音量を変えた時刻。
@@ -281,6 +293,10 @@ impl App {
 
     /// セーブとバックアップの置き場を、設定に合わせる。
     fn set_places(&mut self) {
+        // 別々に選んだ場所が、同じになったとき。
+        if self.settings.backups == self.settings.games {
+            self.settings.backups = None;
+        }
         let chosen = self.settings.backups.as_ref();
         let chosen = chosen.or(self.settings.games.as_ref()).cloned();
         self.places = self.data.as_ref().map(|data| Places {
@@ -296,6 +312,26 @@ impl App {
         if self.keeper.is_some() {
             self.start_keeper();
         }
+        self.set_videos_folder();
+    }
+
+    /// これから作る動画の置き場を、設定に合わせる。
+    fn set_videos_folder(&mut self) {
+        let folder = self.videos_folder(self.settings.videos.as_deref());
+        if folder == self.videos_folder(None) {
+            self.settings.videos = None;
+        }
+        if let (Some(videos), Some(folder)) = (&mut self.videos, folder) {
+            videos.set_folder(folder);
+        }
+    }
+
+    /// `chosen` を選んだときの、作った動画の置き場。選ばなければ、バックアップと同じ場所。
+    fn videos_folder(&self, chosen: Option<&Path>) -> Option<PathBuf> {
+        let backups = self.places.as_ref();
+        let backups = backups.and_then(|places| places.backups.chosen());
+        let place = chosen.or(backups).or(self.data.as_deref())?;
+        Some(folders::videos(place))
     }
 
     /// ゲームの置き場が、このアプリのデータの中か。
@@ -429,11 +465,8 @@ impl App {
             self.settings.language = Some(language());
         }
         self.settings.set_games(folder);
-        // 別々に選んだ場所が、同じになったとき。
-        if self.settings.backups == self.settings.games {
-            self.settings.backups = None;
-        }
         self.set_places();
+        self.close_videos();
         self.error = None;
         if let Err(error) = self.shelf.close_screens() {
             self.report(error);
@@ -557,6 +590,7 @@ impl App {
                 self.assign = None;
                 self.trim = None;
                 self.preferences = None;
+                self.close_videos();
                 self.menu = None;
                 self.opened_at = Some(Instant::now());
                 self.error = None;
@@ -588,16 +622,105 @@ impl App {
         let places = self.places.as_ref();
         let places = places.ok_or(text!("save.no_folder"))?;
         let (core, saves) = systems::open(files, self.settings.games.as_deref(), places)?;
-        let recorder = self.journal.next_recording().and_then(|path| {
-            let recorder = Recorder::new(&path, files, core.as_ref());
-            let log = |error: &std::io::Error| {
+        let recorded = self
+            .plays_folders(files.first())
+            .first()
+            .map(|folder| plays::create(folder, |path| Recorder::new(path, files, core.as_ref())));
+        let (recorded, recording_error) = match recorded.transpose() {
+            Ok(recorded) => (recorded, None),
+            Err(error) => {
                 let text = text!("log.recording_not_made", error = error);
                 self.journal.write(Kind::Notice, text);
-            };
-            recorder.inspect_err(log).ok()
-        });
+                (None, Some(text!("video.not_recorded", error = error)))
+            }
+        };
+        let (recording, recorder) = recorded.unzip();
+        self.recording = recording;
         let observer = Observer::new(self.journal.clone(), recorder);
-        Ok(Session::new(core, saves, observer))
+        let session = Session::new(core, saves, observer);
+        session.game().recording_error = recording_error;
+        Ok(session)
+    }
+
+    /// `game` のプレイの記録のフォルダ。新しい記録は、最初のものに置く。無ければ、残せない。
+    fn plays_folders(&self, game: &Path) -> Vec<PathBuf> {
+        let (Some(system), Some(data)) = (systems::info(game), &self.data) else {
+            return Vec::new();
+        };
+        let place = GamePlace {
+            system: system.id,
+            root: self.settings.games.as_deref(),
+            file: game,
+        };
+        place.folders_in(&folders::plays(data), &self.settings.earlier_games)
+    }
+
+    /// 組のどのディスクから始めたものも含む、プレイの記録のフォルダ。1枚目のディスクのものが先。
+    fn plays_folders_of_set(&self, files: &GameFiles) -> Vec<PathBuf> {
+        let folders = files.iter().flat_map(|disc| self.plays_folders(disc));
+        let mut seen = HashSet::new();
+        folders
+            .filter(|folder| seen.insert(folder.clone()))
+            .collect()
+    }
+
+    /// 遊んだものを動画にする画面を出す。
+    fn open_videos(&mut self) {
+        let Some(folder) = self.videos_folder(self.settings.videos.as_deref()) else {
+            return;
+        };
+        let games = self.shelf.all_files().filter_map(|(name, files)| {
+            Some(videos::Game {
+                name: name.to_owned(),
+                files: files.clone(),
+                series: Series::load(&self.plays_folders_of_set(files))?,
+            })
+        });
+        let minutes = self.settings.video_minutes();
+        let is_disconnected = self.shelf.is_disconnected();
+        let videos = Videos::new(games.collect(), minutes, folder, is_disconnected);
+        self.videos = Some(videos);
+        // 開くのに押したボタンを、画面で押したことにしない。
+        self.held = None;
+    }
+
+    /// 作り終えた動画があれば受け取る。ほかの画面を出している間も呼ぶ。
+    fn receive_video(&mut self) {
+        let change = self.videos.as_mut().and_then(Videos::receive);
+        if let Some(videos::Change::Report(error)) = change {
+            self.report(error);
+        }
+    }
+
+    /// 遊んだものを動画にする画面を閉じる。作っている途中なら、やめる。
+    fn close_videos(&mut self) {
+        self.receive_video();
+        self.videos = None;
+    }
+
+    /// 遊んだものを動画にする画面を出し、選ばれたことをする。
+    fn show_videos(&mut self, context: &egui::Context) {
+        let is_focused = context.input(|input| input.focused);
+        let pressed = self.read_pressed(context);
+        let gamepad = self.controls.as_ref().and_then(Controls::gamepad);
+        let gamepad = gamepad.map(|_| &self.settings.gamepad);
+        let Some(videos) = &mut self.videos else {
+            return;
+        };
+        match videos.show(context, pressed, gamepad) {
+            Some(videos::Change::Length(minutes)) => {
+                self.settings.video_minutes = Some(minutes);
+                self.save_settings();
+            }
+            Some(videos::Change::OpenFolder(folder)) => self.open_folder(Some(folder)),
+            Some(videos::Change::Report(error)) => self.report(error),
+            Some(videos::Change::Close) => {
+                self.close_videos();
+                self.held = None;
+            }
+            None => {}
+        }
+        context.request_repaint_after(shelf_interval(is_focused));
     }
 
     /// 前に覚えたあとで遊んだ時間を、覚える。残せなくても、遊ぶのには困らない。
@@ -618,12 +741,23 @@ impl App {
         let Some(session) = &self.session else {
             return;
         };
-        if let (Some(root), Some(system)) = (&self.labels, systems::info(self.game.first()))
-            && let Err(error) = labels::save(
-                &labels::path(root, system.id, self.game.first()),
-                session.game().core.frame(),
-            )
-        {
+        let picture = labels::picture(session.game().core.frame());
+        let kept = picture.and_then(|picture| {
+            if let Some(recording) = &self.recording
+                && let Err(error) = plays::save_picture(recording, picture.as_deref())
+            {
+                let text = text!("log.play_picture_not_saved", error = error);
+                self.journal.write(Kind::Error, text);
+            }
+            match (&self.labels, systems::info(self.game.first())) {
+                (Some(root), Some(system)) => {
+                    let path = labels::path(root, system.id, self.game.first());
+                    labels::save(&path, picture.as_deref())
+                }
+                _ => Ok(()),
+            }
+        });
+        if let Err(error) = kept {
             let text = text!("log.label_not_saved", error = error);
             self.journal.write(Kind::Error, text);
         }
@@ -676,6 +810,8 @@ impl App {
             if self.is_menu_pressed(context) {
                 self.open_menu(context);
             }
+        } else if self.videos.is_some() {
+            self.show_videos(context);
         } else {
             self.show_shelf(context);
         }
@@ -792,7 +928,7 @@ impl App {
         let below = self.controller_height();
         let is_focused = context.input(|input| input.focused);
         let pressed = self.read_pressed(context);
-        let (games, backups) = self.place_names();
+        let (games, backups, videos) = self.place_names();
         let Some(preferences) = &mut self.preferences else {
             return;
         };
@@ -814,6 +950,7 @@ impl App {
             is_same_disk: games.is_some() && self.keeper.as_ref().is_some_and(Keeper::is_same_disk),
             games,
             backups,
+            videos,
             can_choose_folder: picker::IS_AVAILABLE,
             journal: &self.journal,
             below,
@@ -843,19 +980,21 @@ impl App {
             Some(preferences::Change::Assign) => self.open_assign(),
             Some(preferences::Change::ChooseGames) => self.pick_folder(),
             Some(preferences::Change::ChooseBackups) => self.pick_backups(),
+            Some(preferences::Change::ChooseVideos) => self.pick_videos(),
             Some(preferences::Change::OpenGames) => self.open_games(),
             Some(preferences::Change::OpenBackups) => {
                 let folder = self.places.as_ref().map(|places| places.backups.folder());
                 self.open_folder(folder);
             }
+            Some(preferences::Change::OpenVideos) => self.open_videos_folder(),
             Some(preferences::Change::OpenLogs) => self.open_logs(),
             None => {}
         }
         context.request_repaint_after(shelf_interval(is_focused));
     }
 
-    /// ゲームの置き場と、バックアップの場所の、設定の画面での名前。
-    fn place_names(&self) -> (Option<String>, String) {
+    /// ゲームの置き場と、バックアップの場所と、動画の場所の、設定の画面での名前。
+    fn place_names(&self) -> (Option<String>, String, String) {
         let show = |folder: &PathBuf| folder.display().to_string();
         let games = if self.are_games_inside() {
             Some(text!("setup.inside").to_owned())
@@ -864,7 +1003,9 @@ impl App {
         };
         let backups = self.settings.backups.as_ref().map(show);
         let backups = backups.unwrap_or_else(|| text!("settings.with_games").to_owned());
-        (games, backups)
+        let videos = self.settings.videos.as_ref().map(show);
+        let videos = videos.unwrap_or_else(|| text!("settings.with_backups").to_owned());
+        (games, backups, videos)
     }
 
     /// 言語を変え、次に起動したときのために覚える。
@@ -889,6 +1030,16 @@ impl App {
     fn open_games(&mut self) {
         self.is_adding_games = true;
         self.open_folder(self.settings.games.clone());
+    }
+
+    /// 作った動画の置き場を、OS の画面で開く。まだ無ければ、それを作る場所を開く。
+    fn open_videos_folder(&mut self) {
+        let folder = self.videos_folder(self.settings.videos.as_deref());
+        let folder = folder.and_then(|folder| match folder.is_dir() {
+            true => Some(folder),
+            false => folder.parent().map(Path::to_owned),
+        });
+        self.open_folder(folder);
     }
 
     /// `folder` を、OS の画面で開く。
@@ -920,11 +1071,25 @@ impl App {
     /// バックアップの場所を変えて、覚えておく。ゲームの置き場を選んだら、いつもゲームと同じ場所にする。
     fn choose_backups(&mut self, folder: PathBuf) {
         self.settings.backups = Some(folder);
-        if self.settings.backups == self.settings.games {
-            self.settings.backups = None;
-        }
         self.error = None;
         self.set_places();
+        self.save_settings();
+    }
+
+    /// 動画を保存する場所を選ぶ画面を出し、選ばれたら変える。
+    fn pick_videos(&mut self) {
+        let folder = picker::pick_videos();
+        self.held = None;
+        if let Some(folder) = folder {
+            self.choose_videos(folder);
+        }
+    }
+
+    /// 動画を保存する場所を変えて、覚えておく。バックアップの場所を選んだら、いつもそれと同じ場所にする。
+    fn choose_videos(&mut self, folder: PathBuf) {
+        self.settings.videos = Some(folder);
+        self.error = None;
+        self.set_videos_folder();
         self.save_settings();
     }
 
@@ -1198,6 +1363,7 @@ impl App {
                     ));
                 }
             }
+            Some(Request::Videos) => self.open_videos(),
             Some(Request::Settings) => self.open_preferences(Section::Screen),
             Some(Request::Report(error)) => self.error = Some((error, Instant::now())),
             None => {}
@@ -1302,11 +1468,11 @@ impl App {
         {
             self.error = Some((error, Instant::now()));
         }
-        // 音の失敗は1回しか届かないので、ほかの説明が消えてから出す。
-        if self.error.is_none()
-            && let Some(error) = game.sound_error.take()
-        {
-            self.error = Some((error, Instant::now()));
+        // 音と、操作の記録の失敗は1回しか届かないので、ほかの説明が消えてから出す。
+        if self.error.is_none() {
+            let error = game.sound_error.take();
+            let error = error.or_else(|| game.recording_error.take());
+            self.error = error.map(|error| (error, Instant::now()));
         }
     }
 
@@ -1520,6 +1686,7 @@ impl eframe::App for App {
         }
         self.was_focused = is_focused;
         self.tell_backups();
+        self.receive_video();
         self.save_before_close(context);
         self.follow_fullscreen(context);
         if !context.wants_keyboard_input() && is_newly_pressed(context, egui::Key::F) {
@@ -1551,6 +1718,8 @@ impl eframe::App for App {
             self.journal.write(Kind::Error, error);
         }
         self.log_end();
+        // 作りかけの動画を、残さない。
+        self.close_videos();
         self.journal.write(Kind::Game, text!("log.quit"));
         self.shelf.disconnect_tool();
         // 操作の記録を、最後まで書く。
@@ -1881,6 +2050,56 @@ mod tests {
         }
     }
 
+    /// 操作の記録を作れなくても、遊べる。ほかの説明を隠さずに知らせる。
+    #[test]
+    fn a_play_that_is_not_recorded_is_told() {
+        let files = Files::new();
+        let mut app = app_with_shelf(&files);
+        app.backup_trouble = Some("写せません".to_owned());
+        // フォルダと同じ名前のファイルがあると、作れない。
+        fs::write(files.path("data/plays"), "").unwrap();
+        app.open(&files.path("a.gb"));
+        assert!(app.session.is_some() && app.recording.is_none());
+        app.collect_errors();
+        assert_eq!(app.error.take().unwrap().0, "写せません");
+        app.collect_errors();
+        let (error, _) = app.error.take().unwrap();
+        assert!(error.starts_with("This play can't be recorded"), "{error}");
+        assert!(
+            logged(&app)
+                .iter()
+                .any(|text| text.starts_with("Can't record input"))
+        );
+        app.session.as_ref().unwrap().game().run_frame();
+        app.collect_errors();
+        assert!(app.error.is_none());
+    }
+
+    /// 遊んでいる途中で、操作の記録に書けなくなったとき。
+    #[test]
+    fn a_recording_that_stops_is_told_once() {
+        let files = Files::new();
+        let mut app = app_with_shelf(&files);
+        app.open(&files.path("a.gb"));
+        let places = app.places.as_ref().unwrap();
+        let (core, saves) =
+            systems::open(&app.game, app.settings.games.as_deref(), places).unwrap();
+        let observer = Observer::new(app.journal.clone(), Some(Recorder::broken()));
+        app.session = Some(Session::new(core, saves, observer));
+        for is_first in [true, false] {
+            app.session.as_ref().unwrap().game().run_frame();
+            app.collect_errors();
+            let error = app.error.take().map(|(error, _)| error);
+            let is_told = error.is_some_and(|error| error.starts_with("Recording stopped partway"));
+            assert_eq!(is_told, is_first);
+        }
+        assert!(
+            logged(&app)
+                .iter()
+                .any(|text| text.starts_with("Stopped recording input"))
+        );
+    }
+
     /// 場所を選んでいなければ、ゲームと同じ場所に残す。
     #[test]
     fn backups_go_with_the_games() {
@@ -2070,6 +2289,35 @@ mod tests {
         assert_eq!(app.settings.backups, None);
         assert_eq!(chosen(&app), Some(games));
         assert_eq!(app.place_names().1, "Same place as games");
+    }
+
+    #[test]
+    fn videos_go_with_the_backups_until_a_place_is_chosen() {
+        let files = Files::new();
+        let mut app = app_with_shelf(&files);
+        let folder = |app: &App| app.videos_folder(app.settings.videos.as_deref()).unwrap();
+        let games = app.settings.games.clone().unwrap();
+        assert_eq!(folder(&app), games.join("cartbox-videos"));
+        assert_eq!(app.place_names().2, "Same place as backups");
+        let [backups, videos] = ["外付け", "動画"].map(|name| files.path(name));
+        app.choose_backups(backups.clone());
+        assert_eq!(folder(&app), backups.join("cartbox-videos"));
+
+        // 選んだあとは、バックアップの場所を変えても、そのまま。
+        app.choose_videos(videos.clone());
+        app.choose_backups(games.clone());
+        assert_eq!(folder(&app), videos.join("cartbox-videos"));
+        assert_eq!(app.place_names().2, videos.display().to_string());
+        let saved = Settings::load(&files.path("data/settings.json"));
+        assert_eq!(saved.videos, Some(videos.clone()));
+        // 動画のフォルダそのものを選んでも、その中にもう1つ作らない。
+        app.choose_videos(videos.join("cartbox-videos"));
+        assert_eq!(folder(&app), videos.join("cartbox-videos"));
+
+        // バックアップの場所を選ぶと、いつもバックアップと同じ場所にする。
+        app.choose_videos(games.clone());
+        assert_eq!(app.settings.videos, None);
+        assert_eq!(folder(&app), games.join("cartbox-videos"));
     }
 
     /// 置き場を中のフォルダに選び直しても、続きから始まる。
@@ -2833,15 +3081,63 @@ mod tests {
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(errors.iter().all(|error| error.count == 1));
 
-        let recordings = || {
-            let logs = fs::read_dir(files.path("data/logs")).unwrap();
-            let mut paths = logs.map(|entry| entry.unwrap().path());
-            paths.find(|path| path.extension().is_some_and(|kind| kind == "input"))
-        };
-        let recording = recordings().unwrap().display().to_string();
+        let recordings = plays::find(&app.plays_folders(&files.path("a.gb")));
+        assert_eq!(recordings.len(), 1);
+        assert!(recordings[0].length.as_secs() >= 1 && recordings[0].picture().exists());
+        let recording = recordings[0].path.display().to_string();
         let out = files.path("out");
         recording::replay(&[recording, out.display().to_string()]).unwrap();
         assert!(out.join("end.png").exists());
+    }
+
+    /// 遊んだものが並び、選んだ長さを覚える。
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn plays_can_be_turned_into_videos() {
+        let files = Files::new();
+        files.add_game("b.gb");
+        let mut app = app_with_shelf(&files);
+        let context = egui::Context::default();
+        app.open(&files.path("a.gb"));
+        for _ in 0..120 {
+            app.session.as_ref().unwrap().game().run_frame();
+        }
+        leave(&mut app);
+        update(&mut app, &context, &[]);
+        app.open_videos();
+        update(&mut app, &context, &[]);
+        tap(&mut app, &context, Key::ArrowRight);
+        assert_eq!(
+            Settings::load(&files.path("data/settings.json")).video_minutes(),
+            45
+        );
+        // 閉じるのに押したキーで、棚を動かさない。
+        tap(&mut app, &context, Key::Z);
+        assert!(app.videos.is_none() && app.session.is_none() && app.error.is_none());
+        // 別のゲームを始めると、閉じる。
+        app.open_videos();
+        app.open(&files.path("a.gb"));
+        assert!(app.videos.is_none() && app.session.is_some());
+    }
+
+    /// 置き場を読めないときは、遊んだ記録が無いことにしない。
+    #[test]
+    fn the_videos_screen_tells_when_the_games_cannot_be_read() {
+        let files = Files::new();
+        let mut app = app_with_shelf(&files);
+        let context = egui::Context::default();
+        let shows = |app: &mut App, text: &str| {
+            app.error = None;
+            app.open_videos();
+            let output = update_app(app, &context, RawInput::default());
+            output.shapes.iter().any(|one| match &one.shape {
+                egui::Shape::Text(shape) => shape.galley.text() == text,
+                _ => false,
+            })
+        };
+        assert!(shows(&mut app, text!("film.empty")));
+        app.choose_folder(files.path("無い"));
+        assert!(shows(&mut app, text!("video.disconnected")));
     }
 
     /// メニューを出さずに、遊んでいる途中から開いたとき。
@@ -3303,6 +3599,12 @@ mod tests {
         app.insert_disc(0);
         app.leave_game();
         assert_eq!(app.shelf.files(&one).inserted(), 0);
+        // 組にする前に、2枚目だけで遊んだ記録も使う。
+        let folders = app.plays_folders_of_set(&app.shelf.files(&one));
+        let [first, second] = [&one, &two].map(|disc| app.plays_folders(disc));
+        assert_eq!(folders[..first.len()], first);
+        assert!(second.iter().all(|folder| folders.contains(folder)));
+        assert_eq!(HashSet::<_>::from_iter(&folders).len(), folders.len());
         assert!(
             !files.path("data/discs.json").exists() || {
                 let saved = fs::read_to_string(files.path("data/discs.json")).unwrap();

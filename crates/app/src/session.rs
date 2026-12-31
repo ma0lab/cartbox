@@ -42,6 +42,7 @@ impl Session {
             is_saved: true,
             save_error: None,
             sound_error: None,
+            recording_error: None,
             observer,
         };
         Self {
@@ -143,6 +144,8 @@ pub struct Game {
     pub save_error: Option<String>,
     /// 音の失敗。1回しか知らせないので、画面に出せるときにだけ取り出す。
     pub sound_error: Option<String>,
+    /// 操作の記録の失敗。音の失敗と同じように取り出す。
+    pub recording_error: Option<String>,
     observer: Observer,
 }
 
@@ -168,8 +171,17 @@ impl Game {
         let limit = Duration::from_secs_f64(seconds);
         self.observer.measure(started_at.elapsed(), limit);
         self.observer.after(self.core.as_ref());
+        if let Some(error) = self.observer.recording_error.take() {
+            self.recording_error = Some(error);
+        }
         self.has_advanced = true;
         self.played += Duration::from_secs_f64(seconds);
+    }
+}
+
+impl Drop for Game {
+    fn drop(&mut self) {
+        self.observer.finish(self.core.as_ref());
     }
 }
 

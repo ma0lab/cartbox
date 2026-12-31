@@ -6,7 +6,7 @@ mod error;
 mod games;
 mod saves;
 
-pub use backups::BackupPlace;
+pub use backups::{BackupPlace, is_connected};
 pub use discs::{DiscError, DiscImage};
 pub use error::Error;
 pub use games::{find_games, name_order};

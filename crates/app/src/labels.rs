@@ -33,20 +33,27 @@ pub fn number(data: &[u8]) -> u32 {
     })
 }
 
-/// 1色だけの画面は、暗転の途中などなので残さず、遊んだ日だけを新しくする。
-/// 前のラベルが無ければ、日付を残すために、空のファイルを作る。
-pub fn save(path: &Path, frame: Frame<'_>) -> io::Result<()> {
+/// いまの画面を、残す画像にする。1色だけの画面は、暗転の途中などなので `None`。
+pub fn picture(frame: Frame<'_>) -> io::Result<Option<Vec<u8>>> {
     if is_blank(frame) {
+        return Ok(None);
+    }
+    let stretched = stretched(frame);
+    let frame = stretched.as_ref().map_or(frame, self::frame);
+    encode(frame.width as u32, frame.height as u32, frame.pixels).map(Some)
+}
+
+/// [`picture`] をラベルにする。`None` なら、遊んだ日だけを新しくする。
+/// 前のラベルが無ければ、日付を残すために、空のファイルを作る。
+pub fn save(path: &Path, picture: Option<&[u8]>) -> io::Result<()> {
+    let Some(picture) = picture else {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
         let file = File::options().append(true).create(true).open(path)?;
         return file.set_modified(SystemTime::now());
-    }
-    let stretched = stretched(frame);
-    let frame = stretched.as_ref().map_or(frame, self::frame);
-    let data = encode(frame.width as u32, frame.height as u32, frame.pixels)?;
-    write_with_folder(path, &data)
+    };
+    write_with_folder(path, picture)
 }
 
 /// ドットが正方形でない画面を、見えるとおりの形に広げたもの。正方形なら `None`。
@@ -108,6 +115,10 @@ mod tests {
     use super::*;
     use cartbox_test_support::TestFolder;
     use std::time::Duration;
+
+    fn save(path: &Path, frame: Frame<'_>) -> io::Result<()> {
+        super::save(path, picture(frame)?.as_deref())
+    }
 
     #[test]
     fn pictures_are_kept_unless_blank() {

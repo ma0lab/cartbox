@@ -1,23 +1,27 @@
-//! 操作の記録。同じ操作を、あとでもう一度動かして、起きたことを調べるために使う。
+//! 操作の記録。同じ操作をもう一度動かすと、同じ画面と音になる。
+//! 遊んだあとで動画にするときと、起きたことを調べるときに使う。
 //!
-//! 1行に1つの JSON を書く。最初の行は [`Header`]、続きは [`Line`]。
+//! 1行に1つの JSON を書く。最初の行は [`Header`]、次の行は [`StartingSaves`]、続きは [`Line`]。
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Lines, Read, Seek, SeekFrom};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use cartbox_core_api::{Button, Buttons, Clock, Core, Input, MAX_PADS, Pad, PadKind, Stick, Tilt};
 use cartbox_text::text;
 use serde::{Deserialize, Serialize};
 
-use crate::sets::GameFiles;
+use crate::sets::{GameFiles, stem};
 use crate::writer::Writer;
 use crate::{labels, systems};
 
 /// 記録の形の番号。形を変えたら、増やす。
-const VERSION: u32 = 1;
-/// 1つのファイルの大きさの上限。
-const MAX_SIZE: usize = 20 << 20;
+const VERSION: u32 = 2;
+/// 記録の長さを調べるために、ファイルの終わりから読む大きさ。約1秒ごとの [`Line::Screen`] は、
+/// ふつうは最初の大きさに入る。操作が細かく変わり続けて入らなければ、次の大きさで読む。
+const TAILS: [u64; 2] = [4 << 10, 64 << 10];
 
 const BUTTONS: [Button; 16] = [
     Button::Up,
@@ -50,9 +54,49 @@ struct Header {
     /// 組の、2枚目からのディスク。
     others: Vec<PathBuf>,
     inserted: usize,
-    /// 始めたときのセーブ。IDと、16進数の中身。
-    saves: Vec<(String, String)>,
 }
+
+impl Header {
+    /// 遊んだときと同じ組のファイル。`current` は、いまの組。ゲームを移していれば、そこから探す。
+    fn files(&self, current: Option<&GameFiles>) -> Result<GameFiles, String> {
+        let find = |played: &PathBuf| {
+            if played.exists() {
+                return Ok(played.clone());
+            }
+            let discs = || current.into_iter().flat_map(GameFiles::iter);
+            // 別のフォルダに、同じ名前のディスクがあることもある。
+            let folder = |disc: &Path| {
+                disc.parent()
+                    .and_then(Path::file_name)
+                    .map(ToOwned::to_owned)
+            };
+            let is_same = |disc: &&Path| disc.file_name() == played.file_name();
+            let found = discs()
+                .find(|disc| is_same(disc) && folder(disc) == folder(played))
+                .or_else(|| discs().find(is_same))
+                // 1枚だけなら、名前が変わっていても、同じゲーム。
+                .or_else(|| discs().next().filter(|_| self.others.is_empty()));
+            found
+                .map(Path::to_owned)
+                .ok_or_else(|| text!("replay.no_disc", name = stem(played)))
+        };
+        let others = self.others.iter().map(find).collect::<Result<_, _>>()?;
+        Ok(GameFiles::restored(
+            find(&self.game)?,
+            others,
+            self.inserted,
+        ))
+    }
+}
+
+/// 記録の形の番号だけ。ほかの版の [`Header`] は、読めないことがある。
+#[derive(Deserialize)]
+struct Version {
+    version: u32,
+}
+
+/// 始めたときのセーブ。IDと、16進数の中身。長いので、[`Header`] だけを読めるように分ける。
+type StartingSaves = Vec<(String, String)>;
 
 /// 始めてからのこと。最初の数は、それまでに進めたフレームの数。
 #[derive(Debug, Serialize, Deserialize)]
@@ -60,14 +104,13 @@ struct Header {
 enum Line {
     /// 入力が変わった。
     Input(Vec<i64>),
-    /// 画面の中身を確かめる値。
-    Screen(u64, u32),
+    /// 遊んだ長さ（ミリ秒）と、画面の中身を確かめる値。
+    Screen(u64, u64, u32),
     Disc(u64, usize),
 }
 
 pub struct Recorder {
     writer: Writer,
-    written: usize,
     last: Option<Input>,
 }
 
@@ -83,14 +126,13 @@ impl Recorder {
             game: files.first().to_owned(),
             others: files.others().to_vec(),
             inserted: files.inserted(),
-            saves: saves.collect(),
         };
         let mut recorder = Self {
             writer: Writer::create(path)?,
-            written: 0,
             last: None,
         };
         recorder.put(&header)?;
+        recorder.put(&saves.collect::<StartingSaves>())?;
         Ok(recorder)
     }
 
@@ -106,25 +148,55 @@ impl Recorder {
         self.put(&Line::Disc(frames, index))
     }
 
-    /// 画面の中身を確かめる値。
-    pub fn screen(&mut self, frames: u64, checksum: u32) -> io::Result<()> {
-        self.put(&Line::Screen(frames, checksum))
+    /// 遊んだ長さと、画面の中身を確かめる値。
+    pub fn screen(&mut self, frames: u64, played: Duration, checksum: u32) -> io::Result<()> {
+        self.put(&Line::Screen(frames, played.as_millis() as u64, checksum))
     }
 
     fn put(&mut self, line: &impl Serialize) -> io::Result<()> {
         let mut text = serde_json::to_vec(line)?;
         text.push(b'\n');
-        self.written += text.len();
-        if self.written > MAX_SIZE {
-            return Err(io::Error::other(text!("replay.too_big")));
-        }
         self.writer.write(text)
     }
+}
+
+/// 記録の長さ。操作の記録でなければ `None`。長い記録でも、始めと終わりだけを読む。
+pub fn length(path: &Path) -> Option<Duration> {
+    let mut file = BufReader::new(File::open(path).ok()?);
+    let mut first = String::new();
+    file.read_line(&mut first).ok()?;
+    let Version { version } = serde_json::from_str(&first).ok()?;
+    if version != VERSION {
+        return None;
+    }
+    let length = file.seek(SeekFrom::End(0)).ok()?;
+    let mut played = None;
+    for size in TAILS {
+        file.seek(SeekFrom::Start(length.saturating_sub(size)))
+            .ok()?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail).ok()?;
+        // 異常終了したときは、最後の行が途中で切れている。
+        let mut lines = tail.rsplit(|byte| *byte == b'\n');
+        played = lines.find_map(|line| match serde_json::from_slice(line) {
+            Ok(Line::Screen(_, played, _)) => Some(played),
+            _ => None,
+        });
+        if played.is_some() {
+            break;
+        }
+    }
+    Some(Duration::from_millis(played.unwrap_or(0)))
 }
 
 /// 1秒ほどのフレームの数。画面の中身を確かめる間隔にする。
 pub fn second(core: &dyn Core) -> u64 {
     core.frame_rate().round().max(1.0) as u64
+}
+
+/// 1フレームの長さ。
+pub fn frame_length(core: &dyn Core) -> Duration {
+    Duration::from_secs_f64(1.0 / core.frame_rate())
 }
 
 /// 画面の中身を確かめる値。
@@ -216,13 +288,20 @@ pub fn replay(arguments: &[String]) -> Result<(), String> {
     };
     let folder = Path::new(folder);
     fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-    let result = Replay::open(Path::new(recording))?.run(|core, frames| {
+    let replay = Replay::open(Path::new(recording), None)?;
+    if let Some(version) = &replay.other_app {
+        println!("{}", text!("replay.made_by", version = version));
+    }
+    let result = replay.run(true, |core, frames| {
         let every: Option<u64> = interval.map(|seconds: u64| seconds.max(1) * second(core));
         if every.is_some_and(|every| frames.is_multiple_of(every)) {
             save_screen(core, folder, &frames.to_string())?;
         }
-        Ok(())
+        Ok(ControlFlow::Continue(()))
     })?;
+    if let Some(line) = result.cut_off {
+        println!("{}", text!("replay.cut_off", line = line));
+    }
     save_screen(result.core.as_ref(), folder, "end")?;
     let Replayed {
         frames, recorded, ..
@@ -236,7 +315,9 @@ pub fn replay(arguments: &[String]) -> Result<(), String> {
         )
     );
     match (result.difference, result.checks) {
-        (Some(frames), _) => println!("{}", text!("replay.different", frames = frames)),
+        (Some(Difference { frames, .. }), _) => {
+            println!("{}", text!("replay.different", frames = frames));
+        }
         (None, 0) => println!("{}", text!("replay.unchecked")),
         (None, checks) => println!("{}", text!("replay.same", checks = checks)),
     }
@@ -253,109 +334,186 @@ fn save_screen(core: &dyn Core, folder: &Path, name: &str) -> Result<(), String>
         .map_err(|error| error.to_string())
 }
 
-struct Replay {
+/// 記録のとおりに動かす用意ができたゲーム。
+pub struct Replay {
     core: Box<dyn Core>,
-    lines: Vec<Line>,
+    /// まだ動かしていない行。長い記録でも、全部は読み込まない。
+    lines: Lines<BufReader<File>>,
+    /// 記録した cartbox の版。いまと同じなら `None`。
+    other_app: Option<String>,
 }
 
-struct Replayed {
+/// 記録のとおりに動かし終えたゲーム。
+pub struct Replayed {
     core: Box<dyn Core>,
     frames: u64,
     /// 記録にある分のフレームの数。
     recorded: u64,
     /// 画面を確かめた回数。
     checks: u32,
-    /// 記録と違う画面になった、最初のフレーム。
-    difference: Option<u64>,
+    /// 記録と違う画面になった、最初のところ。
+    pub difference: Option<Difference>,
+    /// ここ（行の番号）から後ろを、読めなかった。
+    pub cut_off: Option<usize>,
+}
+
+/// 記録と違う画面になったところ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Difference {
+    frames: u64,
+    /// 遊び始めてからの長さ（秒）。
+    pub seconds: u64,
 }
 
 impl Replay {
-    fn open(path: &Path) -> Result<Self, String> {
-        let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
-        let mut lines = text.lines();
-        let header: Header = serde_json::from_str(lines.next().unwrap_or_default())
-            .map_err(|error| text!("replay.not_recording", error = error))?;
-        if header.version != VERSION {
+    /// `files` は、いまのゲームのファイル。`None` なら、記録したときの場所のものを使う。
+    pub fn open(path: &Path, files: Option<&GameFiles>) -> Result<Self, String> {
+        let file = File::open(path).map_err(|error| error.to_string())?;
+        let mut lines = BufReader::new(file).lines();
+        let mut next = || lines.next().and_then(Result::ok).unwrap_or_default();
+        let first = next();
+        let not_recording = |error| text!("replay.not_recording", error = error);
+        let Version { version } = serde_json::from_str(&first).map_err(not_recording)?;
+        if version != VERSION {
             return Err(text!("replay.other_version").to_owned());
         }
-        let files = GameFiles::restored(header.game, header.others, header.inserted);
+        let header: Header = serde_json::from_str(&first).map_err(not_recording)?;
+        let files = header.files(files)?;
         let mut core = systems::load(&files)?;
-        for (id, data) in &header.saves {
+        let saves: StartingSaves =
+            serde_json::from_str(&next()).map_err(|_| text!("replay.bad_save"))?;
+        for (id, data) in &saves {
             let data = from_hex(data).ok_or(text!("replay.bad_save"))?;
             core.load_save(id, &data)
                 .map_err(|error| error.to_string())?;
         }
-        if header.app != env!("CARGO_PKG_VERSION") {
-            println!("{}", text!("replay.made_by", version = header.app));
-        }
-        let texts: Vec<&str> = lines.collect();
-        let lines = texts
-            .iter()
-            .map_while(|line| serde_json::from_str(line).ok());
-        let lines: Vec<Line> = lines.collect();
-        // 異常終了したときは、最後の行だけが途中で切れている。
-        if lines.len() + 1 < texts.len() {
-            println!("{}", text!("replay.cut_off", line = lines.len() + 2));
-        }
-        Ok(Self { core, lines })
+        let other_app = (header.app != env!("CARGO_PKG_VERSION")).then_some(header.app);
+        Ok(Self {
+            core,
+            lines,
+            other_app,
+        })
     }
 
-    /// 記録の最後のあとも、同じ入力のまま、1秒ほど進める。落ちたフレームは、記録には残らないため。
+    /// 記録のとおりに動かす。`goes_on` なら、記録の最後のあとも、同じ入力のまま、1秒ほど進める。
+    /// 落ちたフレームは、記録には残らないため。
     ///
-    /// `watch` は、1フレームごとに、進めたフレームの数と一緒に呼ぶ。
-    fn run(
+    /// `watch` は、1フレームごとに、進めたフレームの数と一緒に呼ぶ。`Break` を返すと、そこで終わる。
+    pub fn run(
         mut self,
-        mut watch: impl FnMut(&dyn Core, u64) -> Result<(), String>,
+        goes_on: bool,
+        mut watch: impl FnMut(&dyn Core, u64) -> Result<ControlFlow<()>, String>,
     ) -> Result<Replayed, String> {
         let (mut frames, mut input) = (0, Input::default());
         let (mut difference, mut checks) = (None, 0);
         let mut advance = |core: &mut dyn Core, input: &Input, until: u64| {
-            while frames < until {
+            let mut flow = ControlFlow::Continue(());
+            while frames < until && flow.is_continue() {
                 core.run_frame(input);
                 frames += 1;
-                watch(core, frames)?;
+                flow = watch(core, frames)?;
             }
-            Ok::<u64, String>(frames)
+            Ok::<_, String>((frames, flow))
         };
         let mut recorded = 0;
-        for line in &self.lines {
-            let (until, next) = match line {
+        let mut number = 2;
+        let (mut cut_off, mut is_stopped) = (None, false);
+        while let Some(text) = self.lines.next() {
+            number += 1;
+            let Some(line) = text.ok().and_then(|text| serde_json::from_str(&text).ok()) else {
+                // 異常終了したときは、最後の行だけが途中で切れている。
+                cut_off = self.lines.next().map(|_| number);
+                break;
+            };
+            let (until, next) = match &line {
                 Line::Input(numbers) => {
                     let (until, input) = from_numbers(numbers).ok_or(text!("replay.unreadable"))?;
                     (until, Some(input))
                 }
-                Line::Screen(until, _) | Line::Disc(until, _) => (*until, None),
+                Line::Screen(until, ..) | Line::Disc(until, _) => (*until, None),
             };
-            recorded = advance(self.core.as_mut(), &input, until)?;
+            let (reached, flow) = advance(self.core.as_mut(), &input, until)?;
+            recorded = reached;
+            if flow.is_break() {
+                is_stopped = true;
+                break;
+            }
             input = next.unwrap_or(input);
             match line {
-                Line::Screen(_, expected) => {
+                Line::Screen(frames, played, expected) => {
                     checks += 1;
-                    let is_same = checksum(self.core.as_ref()) == *expected;
-                    difference = difference.or((!is_same).then_some(recorded));
+                    let is_same = checksum(self.core.as_ref()) == expected;
+                    let seconds = played / 1000;
+                    let here = Difference { frames, seconds };
+                    difference = difference.or((!is_same).then_some(here));
                 }
                 Line::Disc(_, index) => {
-                    self.core.insert_disc(Some(*index));
+                    self.core.insert_disc(Some(index));
                 }
                 Line::Input(_) => {}
             }
         }
-        let end = recorded + second(self.core.as_ref());
-        let frames = advance(self.core.as_mut(), &input, end)?;
+        let more = if goes_on && !is_stopped {
+            second(self.core.as_ref())
+        } else {
+            0
+        };
+        let end = recorded + more;
+        let (frames, _) = advance(self.core.as_mut(), &input, end)?;
         Ok(Replayed {
             core: self.core,
             frames,
             recorded,
             checks,
             difference,
+            cut_off,
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
+impl Recorder {
+    /// 書けなくなった記録。
+    pub fn broken() -> Self {
+        Self {
+            writer: Writer::broken(),
+            last: None,
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
     use super::*;
     use cartbox_test_support::TestFolder;
+
+    /// `length` だけ遊んだ記録の中身。
+    pub fn recorded(length: Duration) -> String {
+        let header = Header {
+            version: VERSION,
+            app: String::new(),
+            game: PathBuf::new(),
+            others: Vec::new(),
+            inserted: 0,
+        };
+        let header = serde_json::to_string(&header).unwrap();
+        let end = Line::Screen(1, length.as_millis() as u64, 1);
+        let end = serde_json::to_string(&end).unwrap();
+        format!("{header}\n[]\n{end}\n")
+    }
+
+    /// 終わりの近くで、操作が細かく変わり続けたとき。
+    #[test]
+    fn lengths_are_found_before_many_inputs() {
+        let folder = TestFolder::new();
+        let path = folder.path().join("a.input");
+        let length = Duration::from_millis(5500);
+        for count in [0, 10, 1000] {
+            let inputs = "{\"input\":[1,1800000000,32400,-12000,12000]}\n".repeat(count);
+            fs::write(&path, recorded(length) + &inputs).unwrap();
+            assert_eq!(super::length(&path), Some(length), "{count}");
+        }
+    }
 
     /// すべての値が、ふつうと違う入力。
     fn input() -> Input {
@@ -427,7 +585,8 @@ mod tests {
             core.run_frame(&input);
             if (frames + 1) % 60 == 0 {
                 let checksum = checksum(core.as_ref());
-                recorder.screen(frames + 1, checksum).unwrap();
+                let played = Duration::from_secs(frames / 60 + 1);
+                recorder.screen(frames + 1, played, checksum).unwrap();
             }
         }
         drop(recorder);
@@ -438,26 +597,121 @@ mod tests {
             2
         );
 
-        let run = || Replay::open(&path).unwrap().run(|_, _| Ok(())).unwrap();
+        assert_eq!(length(&path), Some(Duration::from_secs(3)));
+        let open = || Replay::open(&path, None).unwrap();
+        let run = || {
+            open()
+                .run(true, |_, _| Ok(ControlFlow::Continue(())))
+                .unwrap()
+        };
         let result = run();
         // 記録の最後のあとも、1秒ほど進める。
         assert_eq!((result.recorded, result.frames), (180, 240));
         assert_eq!((result.difference, result.checks), (None, 3));
+        let result = open()
+            .run(false, |_, _| Ok(ControlFlow::Continue(())))
+            .unwrap();
+        assert_eq!((result.recorded, result.frames), (180, 180));
+        // 途中でやめられる。
+        let stop = |_: &dyn Core, frames| match frames {
+            130 => Ok(ControlFlow::Break(())),
+            _ => Ok(ControlFlow::Continue(())),
+        };
+        let result = open().run(true, stop).unwrap();
+        assert_eq!(
+            (result.recorded, result.frames, result.checks),
+            (130, 130, 2)
+        );
+        assert!(open().run(false, |_, _| Err(String::new())).is_err());
+        // ゲームを移していても、いまのファイルで動かせる。
+        let moved = folder.path().join("b.gb");
+        fs::rename(files.first(), &moved).unwrap();
+        assert!(Replay::open(&path, None).is_err());
+        assert!(Replay::open(&path, Some(&GameFiles::single(moved.clone()))).is_ok());
+        fs::rename(moved, files.first()).unwrap();
         assert!(!folder.path().join("a.sav").exists());
 
         // 途中で切れた行は、使わない。
         fs::write(&path, format!("{text}{{\"scr")).unwrap();
+        assert_eq!(length(&path), Some(Duration::from_secs(3)));
         assert_eq!(run().difference, None);
         // 操作が違えば、違う画面になる。
         let changed = text.replace(",0,32,", ",0,0,");
         assert_ne!(changed, text);
         fs::write(&path, changed).unwrap();
-        assert_eq!(run().difference, Some(120));
+        let difference = run().difference.unwrap();
+        assert_eq!((difference.frames, difference.seconds), (120, 2));
         // 1秒より短い記録では、確かめられない。
-        let short: Vec<_> = text.lines().take(2).collect();
+        let short: Vec<_> = text.lines().take(3).collect();
         fs::write(&path, short.join("\n")).unwrap();
+        assert_eq!(length(&path), Some(Duration::from_secs(0)));
         assert_eq!((run().difference, run().checks), (None, 0));
+        // 途中の行がこわれていれば、そこまでにする。
+        let broken = text.replacen("{\"screen\":[120", "{\"scr", 1);
+        assert_ne!(broken, text);
+        fs::write(&path, broken).unwrap();
+        let line = 1 + text.lines().position(|line| line.contains("[120")).unwrap();
+        assert_eq!(run().cut_off, Some(line));
+        assert!(run().recorded < 120);
+        // 前の版の記録は、読まない。
+        fs::write(&path, "{\"version\":1,\"saves\":[]}\n").unwrap();
+        let error = Replay::open(&path, None).err().unwrap();
+        assert_eq!(error, text!("replay.other_version"));
+        assert_eq!(length(&path), None);
         fs::write(&path, "違うもの").unwrap();
-        assert!(Replay::open(&path).is_err());
+        assert!(Replay::open(&path, None).is_err());
+        assert_eq!(length(&path), None);
+    }
+
+    #[test]
+    fn the_discs_of_the_play_are_used() {
+        let folder = TestFolder::new();
+        let disc = |name: &str| {
+            let path = folder.path().join(name);
+            fs::write(&path, "").unwrap();
+            path
+        };
+        let [one, two, three] = ["a/1.cue", "a/2.cue", "a/3.cue"].map(PathBuf::from);
+        let header = Header {
+            version: VERSION,
+            app: String::new(),
+            game: one,
+            others: vec![two, three],
+            inserted: 1,
+        };
+        // 組の順番や枚数が変わっても、遊んだときの組にする。
+        let now = [disc("3.cue"), disc("4.cue"), disc("1.cue"), disc("2.cue")];
+        let current = GameFiles::restored(now[0].clone(), now[1..].to_vec(), 0);
+        let files = header.files(Some(&current)).unwrap();
+        assert_eq!(files.first(), now[2]);
+        assert_eq!(
+            (files.others(), files.inserted()),
+            (&[now[3].clone(), now[0].clone()][..], 1)
+        );
+        // 組にする前に1枚だけで遊んだものは、組の中の、そのディスクにする。
+        let alone = Header {
+            version: VERSION,
+            app: String::new(),
+            game: "a/2.cue".into(),
+            others: Vec::new(),
+            inserted: 0,
+        };
+        assert_eq!(alone.files(Some(&current)).unwrap().first(), now[3]);
+        // 同じ名前のディスクは、フォルダの名前で見分ける。
+        let twins = Header {
+            version: VERSION,
+            app: String::new(),
+            game: "無い/CD1/g.cue".into(),
+            others: vec!["無い/CD2/g.cue".into()],
+            inserted: 0,
+        };
+        let moved = GameFiles::restored("今/CD2/g.cue".into(), vec!["今/CD1/g.cue".into()], 0);
+        let files = twins.files(Some(&moved)).unwrap();
+        assert_eq!(files.first(), Path::new("今/CD1/g.cue"));
+        assert_eq!(files.others(), [PathBuf::from("今/CD2/g.cue")]);
+        // 無いディスクは、名前を知らせる。
+        let current = GameFiles::restored(now[2].clone(), vec![now[3].clone()], 0);
+        let error = header.files(Some(&current)).err().unwrap();
+        assert!(error.contains("“3”"), "{error}");
     }
 }

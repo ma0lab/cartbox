@@ -18,6 +18,11 @@ pub fn pick_backups() -> Option<PathBuf> {
     pick(true, text!("picker.backups"), text!("picker.use_folder"))
 }
 
+/// 動画を保存する場所を選ぶ。選ばずに閉じたときは `None`。選び終わるまで待つ。
+pub fn pick_videos() -> Option<PathBuf> {
+    pick(true, text!("picker.videos"), text!("picker.use_folder"))
+}
+
 /// 選ばずに閉じたときは `None`。選び終わるまで待つ。
 pub fn pick_picture() -> Option<PathBuf> {
     pick(false, text!("picker.label"), text!("picker.use_image"))

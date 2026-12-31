@@ -4,14 +4,13 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cartbox_text::text;
-use chrono::{DateTime, Local, TimeDelta};
+use chrono::{DateTime, Local};
 
-use crate::writer::Writer;
+use crate::writer::{STARTED, Writer, create_dated};
 
 /// 画面に出すために覚えておく数。
 const KEPT: usize = 1000;
@@ -21,8 +20,6 @@ const LAUNCHES: usize = 20;
 const MAX_SIZE: usize = 5 << 20;
 /// 上限のあとも、エラーだけは、これだけ書ける。
 const SPARE: usize = 1 << 20;
-/// ファイルの名前の始めの、起動した時刻。
-const STARTED: &str = "%Y-%m-%d %H.%M.%S";
 /// [`STARTED`] の長さ。
 const STARTED_LENGTH: usize = 19;
 /// ログのファイルの拡張子。
@@ -69,14 +66,11 @@ pub struct Journal(Arc<Mutex<Book>>);
 #[derive(Default)]
 struct Book {
     entries: VecDeque<Entry>,
-    started_at: Option<DateTime<Local>>,
     /// ファイルの置き場。ファイルに書かないときは `None`。
     folder: Option<PathBuf>,
     writer: Option<Writer>,
     written: usize,
     is_full: bool,
-    /// この起動で始めた、操作の記録の数。
-    recordings: usize,
 }
 
 impl Journal {
@@ -84,14 +78,13 @@ impl Journal {
     pub fn open(folder: &Path) -> Self {
         let created = fs::create_dir_all(folder).and_then(|()| {
             remove_old(folder);
-            create(folder)
+            create_dated(folder, EXTENSION, Writer::create)
         });
         let (now, writer) = match created {
-            Ok((now, writer)) => (now, Ok(writer)),
+            Ok((now, _, writer)) => (now, Ok(writer)),
             Err(error) => (Local::now(), Err(error)),
         };
         let journal = Self(Arc::new(Mutex::new(Book {
-            started_at: Some(now),
             folder: Some(folder.to_owned()),
             ..Book::default()
         })));
@@ -143,17 +136,6 @@ impl Journal {
             .filter(|entry| is_shown(entry.kind))
             .cloned()
             .collect()
-    }
-
-    /// 次の、操作の記録のファイル。ファイルに書かないときは `None`。
-    pub fn next_recording(&self) -> Option<PathBuf> {
-        let mut book = self.book();
-        book.writer.as_ref()?;
-        let started = book.started_at?.format(STARTED);
-        let name = format!("{started}-{}.input", book.recordings + 1);
-        let path = book.folder.as_ref()?.join(name);
-        book.recordings += 1;
-        Some(path)
     }
 
     /// アプリが異常終了したときに、その理由を残す。
@@ -228,21 +210,7 @@ impl Book {
     }
 }
 
-/// いまの時刻のファイルを作る。同じ時刻に起動したものがあれば、その後の時刻にする。
-fn create(folder: &Path) -> io::Result<(DateTime<Local>, Writer)> {
-    let mut now = Local::now();
-    loop {
-        let name = format!("{}.{EXTENSION}", now.format(STARTED));
-        match Writer::create(&folder.join(name)) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                now += TimeDelta::seconds(1);
-            }
-            created => return Ok((now, created?)),
-        }
-    }
-}
-
-/// この記録が作るファイルなら、その起動の時刻を返す。
+/// この記録が作るファイルなら、その起動の時刻を返す。前の版は、操作の記録も、ここに置いていた。
 fn launch(name: &str) -> Option<&str> {
     let (started, rest) = name.split_at_checked(STARTED_LENGTH)?;
     chrono::NaiveDateTime::parse_from_str(started, STARTED).ok()?;
@@ -366,7 +334,7 @@ mod tests {
         for name in others {
             fs::write(path(name), "").unwrap();
         }
-        let journal = Journal::open(folder.path());
+        let _journal = Journal::open(folder.path());
         let logs = || {
             let files = sorted_files(folder.path()).into_iter();
             let names = files.map(|file| file.file_name().unwrap().to_string_lossy().into_owned());
@@ -383,18 +351,13 @@ mod tests {
         );
         // 19回分のログと記録、いまのログ、ほかの3つ。
         assert_eq!(names.len(), 19 * 2 + 1 + 3);
-        let first = journal.next_recording().unwrap();
-        assert!(first.to_string_lossy().ends_with("-1.input"));
-        assert_ne!(journal.next_recording().unwrap(), first);
     }
 
     #[test]
     fn two_launches_do_not_share_a_file() {
         let folder = TestFolder::new();
-        let journals = [(); 3].map(|()| Journal::open(folder.path()));
+        let _journals = [(); 3].map(|()| Journal::open(folder.path()));
         assert_eq!(sorted_files(folder.path()).len(), 3);
-        let recordings: BTreeSet<_> = journals.iter().map(Journal::next_recording).collect();
-        assert_eq!(recordings.len(), 3);
     }
 
     #[test]
@@ -403,6 +366,5 @@ mod tests {
         fs::write(folder.path().join("logs"), "フォルダではない").unwrap();
         let journal = Journal::open(&folder.path().join("logs"));
         assert!(texts(&journal)[0].0.starts_with("Can't write the log"));
-        assert_eq!(Journal::default().next_recording(), None);
     }
 }
