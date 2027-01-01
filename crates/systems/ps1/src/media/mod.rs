@@ -234,7 +234,8 @@ impl Drive {
         if index.is_some_and(|index| index >= self.discs.len()) {
             return false;
         }
-        if self.inserted.is_some() {
+        if let Some(inserted) = self.inserted {
+            self.discs[inserted].rest();
             self.command = None;
             self.news = None;
             self.is_spinning = false;
@@ -454,6 +455,9 @@ impl Drive {
         if !self.is_spinning {
             end += SPIN_UP_CYCLES;
             self.is_spinning = true;
+        }
+        if let (Some(lba), Some(index)) = (target.lba(), self.inserted) {
+            self.discs[index].prepare(lba);
         }
         self.target = None;
         self.later = None;

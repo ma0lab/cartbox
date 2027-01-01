@@ -10,6 +10,8 @@ use cartbox_core_api::{
 };
 use cartbox_text::text;
 
+use crate::ahead::Ahead;
+
 /// データのセクターの先頭にある印。
 const SYNC: [u8; 12] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0];
 /// 印と、続く番地と種類の大きさ。
@@ -104,6 +106,10 @@ struct Extent {
 
 pub struct DiscImage {
     files: Vec<File>,
+    /// それぞれのファイルの、場所と大きさ。
+    places: Vec<(PathBuf, u64)>,
+    /// 遊び始めてから作る。棚で調べるだけのときは、全体を読まない。
+    ahead: Option<Ahead>,
     tracks: Vec<Track>,
     extents: Vec<Extent>,
 }
@@ -118,19 +124,33 @@ impl DiscImage {
         let sheet = fs::read(path).map_err(read_error(path))?;
         let (names, entries) = parse(&String::from_utf8_lossy(&sheet))?;
         let mut files = Vec::new();
+        let mut places = Vec::new();
         let mut sizes = Vec::new();
         for name in &names {
             let place = locate(path, name, names.len() == 1);
             let file = File::open(&place).map_err(read_error(&place))?;
-            sizes.push(file.metadata().map_err(read_error(&place))?.len());
+            let size = file.metadata().map_err(read_error(&place))?.len();
+            sizes.push(size);
             files.push(file);
+            places.push((place, size));
         }
         let (tracks, extents) = arrange(&entries, &names, &sizes)?;
         Ok(Self {
             files,
+            places,
+            ahead: None,
             tracks,
             extents,
         })
+    }
+
+    /// `lba` のセクターが入っている範囲と、ファイルの中の位置。ファイルに入っていない空きは `None`。
+    fn find(&self, lba: u32) -> Option<(&Extent, u64)> {
+        let next = self.extents.partition_point(|extent| extent.lba <= lba);
+        let extent = &self.extents[next.checked_sub(1)?];
+        let index = lba - extent.lba;
+        let offset = u64::from(index) * extent.layout.size() as u64;
+        (index < extent.sectors).then_some((extent, extent.offset + offset))
     }
 
     /// 全体のセクター数。
@@ -150,35 +170,43 @@ impl Disc for DiscImage {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         buffer.fill(0);
-        let next = self.extents.partition_point(|extent| extent.lba <= lba);
-        // どの範囲にも無いところは、ファイルに入っていない空き。
-        let Some(extent) = next
-            .checked_sub(1)
-            .map(|index| &self.extents[index])
-            .filter(|extent| lba - extent.lba < extent.sectors)
-        else {
+        let Some((extent, offset)) = self.find(lba) else {
             return Ok(());
         };
-        let size = extent.layout.size();
-        let file = &mut self.files[extent.file];
-        let offset = u64::from(lba - extent.lba) * size as u64;
-        file.seek(SeekFrom::Start(extent.offset + offset))?;
-        let start = match extent.layout {
+        let (index, layout) = (extent.file, extent.layout);
+        if let Some(ahead) = &self.ahead {
+            ahead.aim(index, offset);
+        }
+        let size = layout.size();
+        let file = &mut self.files[index];
+        file.seek(SeekFrom::Start(offset))?;
+        let start = match layout {
             Layout::Whole => 0,
             Layout::DataOnly | Layout::WithoutHeader => HEADER_SIZE,
         };
         file.read_exact(&mut buffer[start..start + size])?;
         if start != 0 {
-            let mode = if extent.layout == Layout::DataOnly {
-                1
-            } else {
-                2
-            };
+            let mode = if layout == Layout::DataOnly { 1 } else { 2 };
             buffer[..12].copy_from_slice(&SYNC);
             buffer[12..15].copy_from_slice(&disc_time(lba + LEAD_IN));
             buffer[15] = mode;
         }
         Ok(())
+    }
+
+    fn prepare(&mut self, lba: u32) {
+        let Some((extent, offset)) = self.find(lba) else {
+            return;
+        };
+        let file = extent.file;
+        match &self.ahead {
+            Some(ahead) => ahead.aim(file, offset),
+            None => self.ahead = Some(Ahead::start(&self.places, file, offset)),
+        }
+    }
+
+    fn rest(&mut self) {
+        self.ahead = None;
     }
 }
 
@@ -417,6 +445,42 @@ mod tests {
             start_lba,
             sectors,
         }
+    }
+
+    /// 棚で調べるだけのときは、先に読まない。遊んでいる間は、ゲームが読む場所についていく。
+    #[test]
+    fn reading_ahead_follows_the_game() {
+        let folder = TestFolder::new();
+        for name in ["a.bin", "b.bin"] {
+            write_sectors(&folder.path().join(name), 10, SECTOR_SIZE);
+        }
+        let sheet = r#"
+            FILE "a.bin" BINARY
+              TRACK 01 MODE2/2352
+                INDEX 01 00:00:00
+            FILE "b.bin" BINARY
+              TRACK 02 AUDIO
+                PREGAP 00:00:03
+                INDEX 01 00:00:00
+        "#;
+        let mut disc = open(&folder, sheet).unwrap();
+        let aim = |disc: &DiscImage| disc.ahead.as_ref().map(Ahead::aimed);
+        assert_eq!(read(&mut disc, 4), [5; SECTOR_SIZE]);
+        // ファイルに入っていない空きと、終わりの後ろ。
+        disc.prepare(11);
+        disc.prepare(1000);
+        assert_eq!(aim(&disc), None);
+        disc.prepare(2);
+        assert_eq!(aim(&disc), Some(0));
+        disc.prepare(13);
+        assert_eq!(aim(&disc), Some(1));
+        assert_eq!(read(&mut disc, 2), [3; SECTOR_SIZE]);
+        assert_eq!(aim(&disc), Some(0));
+        assert_eq!(read(&mut disc, 14), [2; SECTOR_SIZE]);
+        assert_eq!(aim(&disc), Some(1));
+        disc.rest();
+        assert_eq!(aim(&disc), None);
+        assert_eq!(read(&mut disc, 13), [1; SECTOR_SIZE]);
     }
 
     #[test]
