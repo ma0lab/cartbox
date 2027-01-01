@@ -518,8 +518,8 @@ fn others_return() {
     assert_eq!(call(&mut caller(0x0D), &[])[0], 0xBAAE_187F);
     // 通信の相手がいない。
     assert_eq!(call(&mut caller(0x25), &[0, 0])[0], 1);
-    // 音楽の再生と、番号の無い機能は、何もしない。
-    for number in (0x1A..=0x1E).chain(0x20..=0x24).chain(0x28..=0xFF) {
+    // 中身の公開されていない音楽の再生と、番号の無い機能は、何もしない。
+    for number in (0x20..=0x24).chain(0x2A..=0xFF) {
         assert_eq!(call(&mut caller(number), &[1, 2, 3, 4]), [1, 2, 3, 4]);
     }
 }
