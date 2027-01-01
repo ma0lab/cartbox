@@ -203,6 +203,41 @@ fn pausing_is_answered_before_the_next_command() {
     }
 }
 
+/// 動き始めたときに行き先を知らせ、着くまでに読んでおけるようにする。取り出したことも知らせる。
+#[test]
+fn the_disc_is_told_where_it_will_be_read() {
+    struct Told(TestDisc, std::sync::mpsc::Sender<Option<u32>>);
+    impl Disc for Told {
+        fn tracks(&self) -> &[cartbox_core_api::Track] {
+            self.0.tracks()
+        }
+
+        fn read_sector(&mut self, lba: u32, buffer: &mut [u8; SECTOR_SIZE]) -> std::io::Result<()> {
+            self.0.read_sector(lba, buffer)
+        }
+
+        fn prepare(&mut self, lba: u32) {
+            self.1.send(Some(lba)).unwrap();
+        }
+
+        fn rest(&mut self) {
+            self.1.send(None).unwrap();
+        }
+    }
+    let (sender, told) = std::sync::mpsc::channel();
+    let mut host = Host::new(Told(numbered(1000), sender));
+    assert!(told.try_recv().is_err());
+    host.command(LOCATE, &[0, 0x04, 0]);
+    host.command(READ, &[]);
+    assert!(matches!(host.drive.motion, Motion::Seeking { .. }));
+    assert_eq!(told.try_iter().collect::<Vec<_>>(), [Some(150)]);
+    host.arrive();
+    assert!(told.try_recv().is_err());
+    // 取り出すと、先に読むのをやめられる。
+    host.drive.insert(None, host.clock);
+    assert_eq!(told.try_iter().collect::<Vec<_>>(), [None]);
+}
+
 #[test]
 fn the_last_location_is_forgotten_after_a_seek() {
     let mut host = Host::new(numbered(100));

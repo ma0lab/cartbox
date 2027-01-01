@@ -1,5 +1,6 @@
 //! ゲームの一覧と、ディスクの読み込み、セーブの保存・バックアップ。
 
+mod ahead;
 mod backups;
 mod discs;
 mod error;

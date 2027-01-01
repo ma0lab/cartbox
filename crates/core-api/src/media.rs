@@ -35,6 +35,12 @@ pub trait Disc: Send {
 
     /// `lba` は、1つ目のトラックの始まりを0とした番号。
     fn read_sector(&mut self, lba: u32, buffer: &mut [u8; SECTOR_SIZE]) -> io::Result<()>;
+
+    /// もうすぐ `lba` から読み始める。先に読んでおくと、読むときに待たずに済む。
+    fn prepare(&mut self, _lba: u32) {}
+
+    /// 取り出された。次に [`Disc::prepare`] を呼ぶまで、先に読まなくてよい。
+    fn rest(&mut self) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
