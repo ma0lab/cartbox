@@ -24,6 +24,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 png = "0.18"
 
+# ビルドは遅くなるが、ゲームが軽くなる
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # 最適化なしではテストROMが終わらないため、開発時も最適化する
 [profile.dev]
 opt-level = 2
