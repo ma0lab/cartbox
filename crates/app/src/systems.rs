@@ -240,7 +240,7 @@ pub mod tests {
     fn every_disc_of_a_set_is_opened() {
         let folder = TestFolder::new();
         let discs = ["G (Disc 1)", "G (Disc 2)"].map(|name| put_disc(folder.path(), name));
-        let sets = crate::sets::group(&discs, |_| Default::default());
+        let sets = crate::sets::group(&discs, |_| Default::default(), |_| None);
         for inserted in [0, 1] {
             let mut files = sets[0].clone();
             files.insert(inserted);

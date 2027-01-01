@@ -26,6 +26,8 @@ pub enum Icon {
     /// 下向きの三角。
     Down,
     Close,
+    /// 重ねた板。
+    Stack,
 }
 
 impl Icon {
@@ -139,6 +141,13 @@ impl Icon {
             Self::Close => {
                 line(&[[-0.7, -0.7], [0.7, 0.7]]);
                 line(&[[0.7, -0.7], [-0.7, 0.7]]);
+            }
+            Self::Stack => {
+                let top = [[-1.0, -0.4], [0.0, -0.95], [1.0, -0.4], [0.0, 0.15]];
+                painter.add(Shape::closed_line(top.map(at).to_vec(), stroke));
+                for y in [0.1, 0.55] {
+                    line(&[[-1.0, y], [0.0, y + 0.5], [1.0, y]]);
+                }
             }
             Self::Sound => {
                 // へこみのある形は塗れないので、2つに分ける。

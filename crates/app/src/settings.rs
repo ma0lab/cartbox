@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::browse::View;
+use crate::disc_mark::DiscMark;
 use crate::looks;
 use crate::mapping::Mapping;
 
@@ -50,6 +51,9 @@ pub struct Settings {
     /// 動画1本の長さ（分）。
     #[serde(deserialize_with = "or_default")]
     pub video_minutes: Option<u16>,
+    /// 棚の、何枚組かのディスクに添える印。
+    #[serde(deserialize_with = "or_default")]
+    pub disc_mark: DiscMark,
     /// 棚の並べ方。
     #[serde(deserialize_with = "or_default")]
     pub shelf: View,
@@ -139,6 +143,10 @@ impl Settings {
         if self.is_fullscreen != before.is_fullscreen {
             changes.push(turned(text!("settings.fullscreen"), self.is_fullscreen));
         }
+        if self.disc_mark != before.disc_mark {
+            let name = self.disc_mark.name();
+            changes.push(text!("log.disc_mark_changed", name = name));
+        }
         if self.video_minutes() != before.video_minutes() {
             let minutes = self.video_minutes();
             changes.push(text!("log.video_length_changed", minutes = minutes));
@@ -201,6 +209,7 @@ mod tests {
             is_fullscreen: false,
             gamepad: Mapping::default(),
             video_minutes: Some(45),
+            disc_mark: DiscMark::Count,
             shelf: View {
                 tab: Tab::System("gba".to_owned()),
                 order: Order::Name,
@@ -219,6 +228,7 @@ mod tests {
         settings.gamepad = Mapping::default();
         settings.shelf = View::default();
         settings.video_minutes = None;
+        settings.disc_mark = DiscMark::Both;
         settings.videos = None;
         assert_eq!(Settings::load(&path), settings);
         assert_eq!(settings.video_minutes(), USUAL_VIDEO_MINUTES);
@@ -240,6 +250,24 @@ mod tests {
             assert!(
                 settings.language.is_none() && settings.is_bare,
                 "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_disc_mark_does_not_reset_other_settings() {
+        let folder = TestFolder::new();
+        let path = folder.path().join("settings.json");
+        for mark in ["\"star\"", "null", "1"] {
+            fs::write(
+                &path,
+                format!(r#"{{"disc_mark": {mark}, "is_bare": true}}"#),
+            )
+            .unwrap();
+            let settings = Settings::load(&path);
+            assert!(
+                settings.disc_mark == DiscMark::default() && settings.is_bare,
+                "{mark}"
             );
         }
     }
