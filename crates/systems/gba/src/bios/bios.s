@@ -181,17 +181,19 @@ functions:
         .irp    name, diff16, sound_bias
         .word   \name - base
         .endr
-        .rept   5                       @ 1Ah〜1Eh: 音楽の再生
-        .word   nothing - base
-        .endr
-        .word   midi_key_to_freq - base
-        .rept   5                       @ 20h〜24h: 音楽の再生
-        .word   nothing - base
-        .endr
-        .irp    name, multi_boot, boot, custom_halt
+        .irp    name, music_init, music_mode, music_main, music_vsync
         .word   \name - base
         .endr
-        .rept   256 - 0x28
+        .irp    name, music_clear, midi_key_to_freq
+        .word   \name - base
+        .endr
+        .rept   5                       @ 20h〜24h: 音楽の再生。中身は公開されていない
+        .word   nothing - base
+        .endr
+        .irp    name, multi_boot, boot, custom_halt, music_vsync_off, music_vsync_on
+        .word   \name - base
+        .endr
+        .rept   256 - 0x2A              @ 2Ah も音楽の再生で、中身は公開されていない
         .word   nothing - base
         .endr
 
@@ -918,5 +920,7 @@ semitones:
 multi_boot:
         mov     r0, #1
         bx      lr
+
+        .include "music.s"
 
         .org    0x4000

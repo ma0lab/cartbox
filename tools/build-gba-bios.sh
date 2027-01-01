@@ -1,5 +1,5 @@
 #!/bin/bash
-# GBA の互換BIOSを組み立てる。bios.s を変えたら動かして、bios.bin も一緒にコミットする。
+# GBA の互換BIOSを組み立てる。bios.s か music.s を変えたら動かして、bios.bin も一緒にコミットする。
 # 使い方: tools/build-gba-bios.sh
 # ARM を扱える clang（Xcode のものでよい）と、python3 を使う。
 set -euo pipefail
@@ -8,7 +8,7 @@ bios="$(cd "$(dirname "$0")/.." && pwd)/crates/systems/gba/src/bios"
 object="$(mktemp)"
 trap 'rm -f "$object"' EXIT
 
-clang -target armv4t-none-eabi -c "$bios/bios.s" -o "$object"
+clang -target armv4t-none-eabi -I "$bios" -c "$bios/bios.s" -o "$object"
 # ELF から .text だけを取り出し、飛び先が後回しにされた命令（BL）に、番地を埋める。
 python3 -I - "$object" "$bios/bios.bin" <<'PYTHON'
 import struct
