@@ -27,23 +27,56 @@ impl Texture {
         self.page >> 7 & 3
     }
 
-    fn texel(self, vram: &Vram, colors: &[u16; 256], u: u8, v: u8) -> u16 {
+    /// 色の表を使わず、1ドットに16ビットの色がそのまま入っているか。
+    pub fn is_direct(self) -> bool {
+        self.depth() > 1
+    }
+
+    /// 絵の中の位置を、くり返す範囲に収めたもの。横は、ページの左端から数える。
+    #[inline(always)]
+    fn wrap(self, (u, v): (u8, u8)) -> (u32, u32) {
         let field = |shift: u32| (self.window >> shift & 31) << 3;
         let repeat =
             |position: u8, mask: u32, offset: u32| u32::from(position) & !mask | offset & mask;
-        let u = repeat(u, field(0), field(10));
         let y = (self.page >> 4 & 1) * 256 + repeat(v, field(5), field(15));
-        let x = (self.page & 15) * 64;
-        match self.depth() {
-            0 => {
-                let indexes = vram.get(x + u / 4, y);
-                colors[usize::from(indexes >> (4 * (u % 4)) & 0xF)]
+        (repeat(u, field(0), field(10)), y)
+    }
+
+    /// ページの左端。
+    fn left(self) -> u32 {
+        (self.page & 15) * 64
+    }
+
+    /// [`Texture::is_direct`] の絵の、メモリの場所。
+    pub fn place(self, uv: (u8, u8)) -> (u32, u32) {
+        let (u, y) = self.wrap(uv);
+        (self.left() + u, y)
+    }
+
+    /// 色の表の中の番号。表を使わない絵なら `None`。
+    #[inline(always)]
+    pub fn index(self, vram: &Vram, uv: (u8, u8)) -> Option<usize> {
+        // 1ドットのビット数と、16ビットに入るドットの数。
+        let (bits, count) = match self.depth() {
+            0 => (4, 4),
+            1 => (8, 2),
+            _ => return None,
+        };
+        let (u, y) = self.wrap(uv);
+        let indexes = vram.get(self.left() + u / count, y);
+        Some(usize::from(
+            indexes >> (bits * (u % count)) & ((1 << bits) - 1),
+        ))
+    }
+
+    #[inline(always)]
+    fn texel(self, vram: &Vram, colors: &[u16; 256], uv: (u8, u8)) -> u16 {
+        match self.index(vram, uv) {
+            Some(index) => colors[index],
+            None => {
+                let (x, y) = self.place(uv);
+                vram.get(x, y)
             }
-            1 => {
-                let indexes = vram.get(x + u / 2, y);
-                colors[usize::from(indexes >> (8 * (u % 2)) & 0xFF)]
-            }
-            _ => vram.get(x + u, y),
         }
     }
 }
@@ -69,22 +102,29 @@ impl Palette {
         self.loaded = None;
     }
 
-    pub fn load(&mut self, texture: Texture, vram: &Vram) {
+    pub fn colors(&self) -> &[u16] {
+        &self.colors
+    }
+
+    /// 読み直したときは、その色を返す。
+    pub fn load(&mut self, texture: Texture, vram: &Vram) -> Option<&[u16]> {
         let count = match texture.depth() {
             0 => 16,
             1 => 256,
-            _ => return,
+            _ => return None,
         };
         let has_colors = self
             .loaded
             .is_some_and(|(palette, loaded)| palette == texture.palette && loaded >= count);
-        if !has_colors {
-            self.loaded = Some((texture.palette, count));
-            let (x, y) = ((texture.palette & 0x3F) * 16, texture.palette >> 6 & 0x1FF);
-            for (color, x) in self.colors[..count as usize].iter_mut().zip(x..) {
-                *color = vram.get(x, y);
-            }
+        if has_colors {
+            return None;
         }
+        self.loaded = Some((texture.palette, count));
+        let (x, y) = ((texture.palette & 0x3F) * 16, texture.palette >> 6 & 0x1FF);
+        for (color, x) in self.colors[..count as usize].iter_mut().zip(x..) {
+            *color = vram.get(x, y);
+        }
+        Some(&self.colors[..count as usize])
     }
 }
 
@@ -124,7 +164,7 @@ impl Paint {
         palette: &Palette,
         (x, y): (u32, u32),
         color: [i32; 3],
-        (u, v): (u8, u8),
+        uv: (u8, u8),
     ) {
         let offset = if self.dithers {
             DITHER[(y & 3) as usize][(x & 3) as usize]
@@ -139,7 +179,7 @@ impl Paint {
         let mut new = match self.texture {
             None => pack(color.map(|value| value + offset)),
             Some(texture) => {
-                let texel = texture.texel(vram, &palette.colors, u, v);
+                let texel = texture.texel(vram, &palette.colors, uv);
                 // 0は、透明を表す。
                 if texel == 0 {
                     return;

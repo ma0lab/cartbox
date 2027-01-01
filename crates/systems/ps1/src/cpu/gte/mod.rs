@@ -4,6 +4,9 @@
 
 mod commands;
 mod divide;
+pub mod exact;
+
+use exact::Exact;
 
 /// 座標や色の、3つ組。
 type Vector<T> = [T; 3];
@@ -50,6 +53,8 @@ pub struct Gte {
     /// 3点と4点の、平均の奥行きに掛ける値。
     average_scales: [i16; 2],
     flags: u32,
+    /// `points` の、端数まで求めた位置。
+    exact_points: [Exact; 3],
 }
 
 /// COP2 の命令のうち、計算をするものか。
@@ -185,6 +190,24 @@ impl Gte {
         }
     }
 
+    /// `register` の値の、端数まで求めた位置。
+    pub fn exact(&self, register: usize) -> Exact {
+        match register {
+            12..=14 => self.exact_points[register - 12],
+            15 => self.exact_points[2],
+            _ => Exact::default(),
+        }
+    }
+
+    /// [`Gte::write`] で書いた値に、端数まで求めた位置を添える。
+    pub fn set_exact(&mut self, register: usize, exact: Exact) {
+        match register {
+            12..=14 => self.exact_points[register - 12] = exact,
+            15 => self.exact_points[2] = exact,
+            _ => {}
+        }
+    }
+
     /// IR1〜IR3 を、5ビットずつの色に縮めたもの。
     fn short_color(&self) -> u32 {
         let channels = self.ir[1..].iter().enumerate();
@@ -195,6 +218,8 @@ impl Gte {
 
     fn push_point(&mut self, point: [i16; 2]) {
         self.points = [self.points[1], self.points[2], point];
+        let [_, second, third] = self.exact_points;
+        self.exact_points = [second, third, Exact::default()];
     }
 
     fn summarize_flags(&mut self) {

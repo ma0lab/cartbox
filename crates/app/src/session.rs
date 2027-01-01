@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use cartbox_core_api::{Clock, Core, Input};
+use cartbox_core_api::{Clock, Core, Detail, Input};
 use cartbox_library::{Changes, Error, Saves};
 use cartbox_text::text;
 use chrono::Local;
@@ -30,7 +30,9 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(core: Box<dyn Core>, saves: Saves, observer: Observer) -> Self {
+    pub fn new(mut core: Box<dyn Core>, saves: Saves, observer: Observer) -> Self {
+        // これより細かいと、遊びながらでは間に合わない。
+        core.set_detail(Detail::Double);
         let has_tilt_sensor = core.has_tilt_sensor();
         let game = Game {
             core,
@@ -302,7 +304,7 @@ fn clock() -> Clock {
 mod tests {
     use super::*;
     use crate::sets::GameFiles;
-    use cartbox_core_api::Button;
+    use cartbox_core_api::{Audio, Button, Frame};
 
     #[test]
     fn only_games_with_a_sensor_are_tilted() {
@@ -323,5 +325,39 @@ mod tests {
             game.run_frame();
             assert_eq!(game.input.tilt.x > 0, has_tilt);
         }
+    }
+
+    /// 遊んでいる間は、3D を縦横2倍の細かさで描く。
+    #[test]
+    fn games_are_drawn_finely_while_playing() {
+        struct Asked(Arc<Mutex<Option<Detail>>>);
+        impl Core for Asked {
+            fn reset(&mut self) {}
+            fn run_frame(&mut self, _: &Input) {}
+            fn frame_rate(&self) -> f64 {
+                60.0
+            }
+            fn frame(&self) -> Frame<'_> {
+                Frame::square(1, 1, &[0; 4])
+            }
+            fn set_detail(&mut self, detail: Detail) {
+                *self.0.lock().unwrap() = Some(detail);
+            }
+            fn audio(&self) -> Audio<'_> {
+                Audio {
+                    sample_rate: 48_000,
+                    samples: &[],
+                }
+            }
+        }
+        let folder = cartbox_test_support::TestFolder::new();
+        let path = folder.path().join("game.gb");
+        std::fs::write(&path, vec![0; 0x8000]).unwrap();
+        let places = crate::systems::tests::places(folder.path());
+        let (_, saves) = crate::systems::open(&GameFiles::single(path), None, &places).unwrap();
+        let asked = Arc::new(Mutex::new(None));
+        let core = Box::new(Asked(Arc::clone(&asked)));
+        let _session = Session::new(core, saves, Observer::default());
+        assert_eq!(*asked.lock().unwrap(), Some(Detail::Double));
     }
 }

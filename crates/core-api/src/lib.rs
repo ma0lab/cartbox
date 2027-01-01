@@ -18,7 +18,7 @@ pub use media::{
     DATA_SIZE, Disc, LEAD_IN, Media, SECTOR_SIZE, SECTORS_PER_SECOND, Track, TrackKind, disc_time,
     to_bcd,
 };
-pub use output::{Audio, Frame};
+pub use output::{Audio, Detail, Frame};
 pub use save::{CARTRIDGE_SAVE, SaveError, SaveInfo};
 pub use system::{
     CartridgeShape, Firmware, FirmwareInfo, HEADER_SIZE, System, SystemInfo, find_title,

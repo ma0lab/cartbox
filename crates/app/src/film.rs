@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use std::{process, thread};
 
-use cartbox_core_api::Core;
+use cartbox_core_api::{Core, Detail};
 use cartbox_text::text;
 use eframe::egui;
 
@@ -27,6 +27,8 @@ const DRAFT: &str = ".part.mp4";
 const OLD_DRAFT: Duration = Duration::from_secs(3600);
 /// やめるときに、書きかけのファイルが消えるのを待つ長さ。画面を固めないよう、残りは待たない。
 const LONGEST_STOP: Duration = Duration::from_secs(2);
+/// 動画に入れる範囲の、これだけ前から、細かい絵を描く。前のフレームの絵を使うゲームがある。
+const WARM_UP: Duration = Duration::from_secs(1);
 /// 動画にせずに動かすだけのときの、同じ長さを動画にするときと比べた手間。
 const SKIPPING: f32 = 0.3;
 /// 残り時間を見積もるまでに待つ時間。
@@ -216,6 +218,10 @@ fn shoot(order: &Order, draft: &Path, shared: &Shared) -> Result<Option<Trouble>
                 return Ok(ControlFlow::Break(()));
             }
             played = next;
+            // 重いので、動画に入れないところでは描かない。
+            if played + WARM_UP >= scene.from {
+                core.set_detail(Detail::Quadruple);
+            }
             let done = effort(played.min(scene.from), played.saturating_sub(scene.from));
             let done = (spent + done).as_millis() as u64;
             shared.done.store(done, Relaxed);
@@ -267,7 +273,7 @@ fn unused(folder: &Path, name: &str) -> PathBuf {
         .expect("名前は、いくつでも作れる")
 }
 
-/// 写した1画面。引き伸ばす前の、小さいまま持つ。
+/// 写した1画面。引き伸ばす前の大きさで持つ。
 struct Shot {
     width: usize,
     height: usize,
@@ -276,8 +282,9 @@ struct Shot {
 }
 
 impl Shot {
+    /// 細かく描いた映像があれば、それを写す。
     fn new(core: &dyn Core) -> Self {
-        let frame = core.frame();
+        let frame = core.fine_frame();
         Self {
             width: frame.width,
             height: frame.height,
@@ -332,14 +339,14 @@ fn enlarged_size((width, height): (f32, f32)) -> [usize; 2] {
 
 /// 引き伸ばした1ドットが、元のどのドットから来るか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Source {
-    first: usize,
+pub struct Source {
+    pub first: usize,
     /// 元のドットの境目にかかるときの、次のドットの割合（256分の）。
-    next: u32,
+    pub next: u32,
 }
 
 /// `from` ドットを、`to` ドットに引き伸ばすときの元。境目だけを混ぜ、ほかはぼかさない。
-fn sources(from: usize, to: usize) -> Vec<Source> {
+pub fn sources(from: usize, to: usize) -> Vec<Source> {
     let source = |place: usize| {
         let first = place * from / to;
         // 次のドットは、`(first + 1) * to / from` から始まる。
@@ -436,6 +443,19 @@ pub mod tests {
         assert_eq!(enlarged_size((240.0, 160.0)), [2160, 1440]);
         assert_eq!(enlarged_size((320.0, 240.0)), [1920, 1440]);
         assert_eq!(enlarged_size((321.0, 1441.0)), [320, 1440]);
+    }
+
+    /// 細かく描いた映像でも、出す大きさは変わらない。
+    #[test]
+    fn finely_drawn_frames_are_filmed() {
+        let mut core = crate::screens::tests::Fine::default();
+        let size = |core: &dyn Core| {
+            let shot = Shot::new(core);
+            (shot.width, shot.height, shot.shown_size)
+        };
+        assert_eq!(size(&core), (3, 2, (3.0, 2.0)));
+        core.set_detail(Detail::Double);
+        assert_eq!(size(&core), (6, 4, (3.0, 2.0)));
     }
 
     /// `from` を縦横に引き伸ばし、赤の値だけを返す。

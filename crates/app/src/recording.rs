@@ -402,7 +402,7 @@ impl Replay {
     pub fn run(
         mut self,
         goes_on: bool,
-        mut watch: impl FnMut(&dyn Core, u64) -> Result<ControlFlow<()>, String>,
+        mut watch: impl FnMut(&mut dyn Core, u64) -> Result<ControlFlow<()>, String>,
     ) -> Result<Replayed, String> {
         let (mut frames, mut input) = (0, Input::default());
         let (mut difference, mut checks) = (None, 0);
@@ -613,7 +613,7 @@ pub mod tests {
             .unwrap();
         assert_eq!((result.recorded, result.frames), (180, 180));
         // 途中でやめられる。
-        let stop = |_: &dyn Core, frames| match frames {
+        let stop = |_: &mut dyn Core, frames| match frames {
             130 => Ok(ControlFlow::Break(())),
             _ => Ok(ControlFlow::Continue(())),
         };

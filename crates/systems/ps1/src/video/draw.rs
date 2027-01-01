@@ -1,7 +1,9 @@
 //! 三角形・線・四角形を描く。
 
+use super::fine::Fine;
 use super::paint::{Paint, Palette, Texture, pack};
 use super::vram::Vram;
+use crate::cpu::gte::exact::Place;
 
 /// 補間の値の、小数点より下のビット数。
 const FRACTION: u32 = 12;
@@ -11,13 +13,15 @@ const HALF: i32 = 1 << (FRACTION - 1);
 const MAX_WIDTH: i32 = 1024;
 const MAX_HEIGHT: i32 = 512;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Vertex {
     pub x: i32,
     pub y: i32,
     pub color: [i32; 3],
     /// 絵の中の位置。
     pub uv: (u8, u8),
+    /// 端数まで分かっているときの位置。細かい絵にだけ使う。
+    pub exact: Option<Place>,
 }
 
 impl Vertex {
@@ -25,6 +29,33 @@ impl Vertex {
     fn attributes(&self) -> [i32; 5] {
         let [red, green, blue] = self.color;
         [red, green, blue, self.uv.0.into(), self.uv.1.into()]
+    }
+
+    /// 絵の中の位置の、横（0）か縦（1）。
+    pub fn position(&self, axis: usize) -> f32 {
+        f32::from(if axis == 0 { self.uv.0 } else { self.uv.1 })
+    }
+
+    /// 端数まで求めた位置が、ゲームの値から遠くないか。
+    pub fn is_near(&self, place: Place) -> bool {
+        (place.x - self.x as f32).abs() <= 2.0 && (place.y - self.y as f32).abs() <= 2.0
+    }
+
+    /// 三角形の面積の2倍。向きによって、符号が変わる。
+    fn size([a, b, c]: &[Self; 3]) -> i64 {
+        cross((b.x - a.x, b.y - a.y), (c.x - b.x, c.y - b.y))
+    }
+
+    /// 頂点が離れすぎていて、描かれない三角形か。
+    pub fn are_too_far([a, b, c]: &[Self; 3]) -> bool {
+        [(a, b), (b, c), (c, a)].iter().any(|(from, to)| {
+            (from.x - to.x).abs() >= MAX_WIDTH || (from.y - to.y).abs() >= MAX_HEIGHT
+        })
+    }
+
+    /// 元の絵に描かれる三角形か。
+    pub fn is_triangle(vertices: &[Self; 3]) -> bool {
+        Self::size(vertices) != 0 && !Self::are_too_far(vertices)
     }
 }
 
@@ -44,6 +75,9 @@ pub struct Canvas<'a> {
     pub area: Area,
     /// 1行おきに映しているときの、描かない側の行。`Some(1)` なら奇数の行。
     pub hidden: Option<i32>,
+    pub fine: Option<&'a mut Fine>,
+    /// 細かい絵にも、元のドットのまま描く。
+    pub keeps_dots: bool,
 }
 
 impl Canvas<'_> {
@@ -67,6 +101,17 @@ impl Canvas<'_> {
             return 0;
         }
         let count = (right - left) as u32;
+        if self.keeps_dots
+            && let Some(fine) = &mut self.fine
+        {
+            fine.span(self.vram, &paint, y, left..right, |index| {
+                let at = |channel: usize| {
+                    let value = values[channel].wrapping_add(steps[channel].wrapping_mul(index));
+                    value >> FRACTION & 0xFF
+                };
+                ([at(0), at(1), at(2)], (at(3) as u8, at(4) as u8))
+            });
+        }
         if steps[..3] == [0; 3] && paint.is_solid() {
             let [red, green, blue, ..] = values.map(|value| value >> FRACTION & 0xFF);
             let row = self.vram.row_mut(y as u32, left as u32..right as u32);
@@ -85,22 +130,22 @@ impl Canvas<'_> {
     }
 
     fn load_palette(&mut self, texture: Option<Texture>) {
-        if let Some(texture) = texture {
-            self.palette.load(texture, self.vram);
+        if let Some(texture) = texture
+            && let Some(colors) = self.palette.load(texture, self.vram)
+            && let Some(fine) = &mut self.fine
+        {
+            fine.set_colors(colors);
         }
     }
 
     /// 三角形を描く。右端と下端の辺の上は、塗らない。塗ったドットの数を返す。
     pub fn triangle(&mut self, paint: Paint, vertices: [Vertex; 3]) -> u32 {
         let [a, b, c] = vertices;
-        let is_too_large = |from: Vertex, to: Vertex| {
-            (from.x - to.x).abs() >= MAX_WIDTH || (from.y - to.y).abs() >= MAX_HEIGHT
-        };
         let (first, second) = ((b.x - a.x, b.y - a.y), (c.x - b.x, c.y - b.y));
-        let size = cross(first, second);
-        if size == 0 || is_too_large(a, b) || is_too_large(b, c) || is_too_large(c, a) {
+        if !Vertex::is_triangle(&vertices) {
             return 0;
         }
+        let size = Vertex::size(&vertices);
         self.load_palette(paint.texture);
 
         let values = vertices.map(|vertex| vertex.attributes());
@@ -210,6 +255,11 @@ impl Canvas<'_> {
             let color = std::array::from_fn(|channel| {
                 ((from.color[channel] << FRACTION) + HALF + steps[channel] * index) >> FRACTION
             });
+            if self.keeps_dots
+                && let Some(fine) = &mut self.fine
+            {
+                fine.span(self.vram, &paint, y, x..x + 1, |_| (color, (0, 0)));
+            }
             let position = (x as u32, y as u32);
             paint.plot(self.vram, self.palette, position, color, (0, 0));
         }
@@ -259,6 +309,8 @@ mod tests {
                 bottom: 6,
             },
             hidden,
+            fine: None,
+            keeps_dots: true,
         });
         let row = |y| {
             (0..8)
@@ -324,6 +376,8 @@ mod tests {
                     bottom: 1023,
                 },
                 hidden: None,
+                fine: None,
+                keeps_dots: true,
             };
             for (y, columns, expected) in spans {
                 let steps = [step, 0, 0, 0, 0];
