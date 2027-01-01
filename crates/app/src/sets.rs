@@ -109,8 +109,13 @@ pub struct SetRecord {
 pub type SetRecords = Records<SetRecord>;
 
 /// ディスクを組に分ける。`record` は、そのディスクについて覚えているもの。
-/// 自分で選んだ組を先に作り、残りを、「(Disc 1)」のように何枚目かを書いた名前でまとめる。
-pub fn group(discs: &[PathBuf], record: impl Fn(&Path) -> SetRecord) -> Vec<GameFiles> {
+/// `title` は、ファイルの名前が型番のときの、そのディスクの題名。
+/// 自分で選んだ組を先に作り、残りを、「(Disc 1)」のように何枚目かを書いた名前か題名でまとめる。
+pub fn group(
+    discs: &[PathBuf],
+    record: impl Fn(&Path) -> SetRecord,
+    title: impl Fn(&Path) -> Option<String>,
+) -> Vec<GameFiles> {
     let records: Vec<_> = discs.iter().map(|disc| record(disc)).collect();
     let existing: HashSet<_> = discs.iter().collect();
     // ほかの組に入れたディスクは、自分の組を持っていても、そちらに入れる。
@@ -140,8 +145,11 @@ pub fn group(discs: &[PathBuf], record: impl Fn(&Path) -> SetRecord) -> Vec<Game
     let names: Vec<_> = discs
         .iter()
         .map(|disc| {
-            let (name, number) = numbered(&stem(disc))?;
-            Some(((disc.parent(), name.to_lowercase()), number))
+            let stem = stem(disc);
+            let named = numbered(&stem);
+            let is_titled = named.is_none();
+            let (name, number) = named.or_else(|| numbered_title(&stem, &title(disc)?))?;
+            Some(((disc.parent(), name.to_lowercase(), is_titled), number))
         })
         .collect();
     let mut same_names: HashMap<_, Vec<_>> = HashMap::new();
@@ -168,6 +176,9 @@ pub fn group(discs: &[PathBuf], record: impl Fn(&Path) -> SetRecord) -> Vec<Game
             same.sort();
             // 同じ番号が重なるものは、同じゲームの別の写しなど、1つの組ではない。
             let is_set = same.windows(2).all(|pair| pair[0].0 != pair[1].0);
+            // 題名でまとめるときは、1枚目からそろっているものだけにする。棚では、並び順を番号として出す。
+            let is_whole = (1..).zip(&same).all(|(number, (own, _))| **own == number);
+            let is_set = is_set && (is_whole || !name.2);
             if is_set && same.len() <= MAX_DISCS {
                 members = same.into_iter().map(|(_, disc)| disc).collect();
             } else {
@@ -214,6 +225,16 @@ fn numbered(stem: &str) -> Option<(String, u32)> {
     None
 }
 
+/// 型番 `stem` のディスクを、同じ組のものを見分ける名前と、何枚目かに分ける。
+/// 1枚目の題名には、番号が無い。組の型番は続いているので、1枚目の型番を名前に入れて、同じ題名の別の版と分ける。
+fn numbered_title(stem: &str, title: &str) -> Option<(String, u32)> {
+    let (name, number) = numbered(title).unwrap_or_else(|| (title.to_owned(), 1));
+    let digits: String = stem.chars().filter(char::is_ascii_digit).collect();
+    let maker: String = stem.chars().filter(char::is_ascii_alphabetic).collect();
+    let first = digits.parse::<u32>().ok()?.checked_sub(number)? + 1;
+    Some((format!("{name} {maker} {first}"), number))
+}
+
 /// 「Disc 2」「Disc 2 of 3」「CD2」などの番号。
 fn disc_number(text: &str) -> Option<u32> {
     let text = text.trim().to_lowercase();
@@ -245,9 +266,8 @@ mod tests {
                 (PathBuf::from(first), record)
             })
             .collect();
-        let sets = group(&discs, |disc| {
-            records.get(disc).cloned().unwrap_or_default()
-        });
+        let record = |disc: &Path| records.get(disc).cloned().unwrap_or_default();
+        let sets = group(&discs, record, title);
         let count: usize = sets.iter().map(GameFiles::count).sum();
         assert_eq!(count, discs.len());
         let mut sets: Vec<Vec<_>> = sets
@@ -260,6 +280,68 @@ mod tests {
             .collect();
         sets.sort();
         sets
+    }
+
+    /// 型番だけの名前の題名。
+    fn title(disc: &Path) -> Option<String> {
+        let title = match stem(disc).as_str() {
+            "SLPS-00101" | "SLPM-00901" => "F",
+            "SLPS-00102" | "SLPM-00902" => "F（ディスク2）",
+            "SLPS_001.03" => "F（ディスク3）",
+            "SLPS-00200" => "H",
+            _ => return None,
+        };
+        Some(title.to_owned())
+    }
+
+    #[test]
+    fn discs_named_by_serial_are_grouped_by_their_titles() {
+        for (discs, expected) in [
+            (
+                &[
+                    "SLPS-00102.cue",
+                    "SLPS-00200.cue",
+                    "SLPS_001.03.cue",
+                    "SLPS-00101.cue",
+                ][..],
+                vec![
+                    vec!["SLPS-00101.cue", "SLPS-00102.cue", "SLPS_001.03.cue"],
+                    vec!["SLPS-00200.cue"],
+                ],
+            ),
+            // 同じ題名の別の版とは、混ぜない。
+            (
+                &[
+                    "SLPM-00901.cue",
+                    "SLPM-00902.cue",
+                    "SLPS-00101.cue",
+                    "SLPS-00102.cue",
+                ],
+                vec![
+                    vec!["SLPM-00901.cue", "SLPM-00902.cue"],
+                    vec!["SLPS-00101.cue", "SLPS-00102.cue"],
+                ],
+            ),
+            // ほかのフォルダのものとは、混ぜない。
+            (
+                &["a/SLPS-00101.cue", "b/SLPS-00102.cue"],
+                vec![vec!["a/SLPS-00101.cue"], vec!["b/SLPS-00102.cue"]],
+            ),
+            // 途中が無ければ、番号がずれて見えるので、まとめない。
+            (
+                &["SLPS-00101.cue", "SLPS_001.03.cue"],
+                vec![vec!["SLPS-00101.cue"], vec!["SLPS_001.03.cue"]],
+            ),
+            (
+                &["SLPS-00102.cue", "SLPS_001.03.cue"],
+                vec![vec!["SLPS-00102.cue"], vec!["SLPS_001.03.cue"]],
+            ),
+        ] {
+            assert_eq!(grouped(discs, &[]), expected);
+        }
+        // 自分で外したものは、まとめ直さない。
+        let discs = ["SLPS-00101.cue", "SLPS-00102.cue"];
+        assert_eq!(grouped(&discs, &[(discs[0], &[])]).len(), 2);
     }
 
     #[test]
@@ -367,7 +449,7 @@ mod tests {
                 others: None,
                 inserted: inserted.map(|index: usize| discs[index].clone()),
             };
-            let sets = group(&discs, |_| record.clone());
+            let sets = group(&discs, |_| record.clone(), |_| None);
             assert_eq!(sets[0].inserted(), expected);
             assert_eq!(sets[0].name(), "G");
         }
@@ -376,7 +458,7 @@ mod tests {
             others: Some(Vec::new()),
             inserted: Some(discs[1].clone()),
         };
-        let sets = group(&discs, |_| record.clone());
+        let sets = group(&discs, |_| record.clone(), |_| None);
         assert_eq!((sets[0].inserted(), sets[0].count()), (0, 1));
         assert_eq!(sets[0].name(), "G (Disc 1)");
     }

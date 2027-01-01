@@ -94,7 +94,14 @@ impl Slot {
         let current = self.motion.as_ref().map(|motion| motion.cartridge);
         if current.or(self.inserted) == Some(cartridge) {
             self.press_power();
-        } else if !self.is_busy() {
+        } else {
+            self.replace(cartridge);
+        }
+    }
+
+    /// `cartridge` を、もう差さっていても、抜いてから差し直す。組の、ほかのディスクに替えるときに使う。
+    pub fn replace(&mut self, cartridge: usize) {
+        if !self.is_busy() {
             self.motion = Some(Motion {
                 cartridge,
                 started_at: Instant::now(),
@@ -126,6 +133,12 @@ impl Slot {
             elapsed -= duration;
         }
         None
+    }
+
+    /// 前のカセットが、口から出て、棚へ戻る途中か。
+    pub fn is_leaving(&self) -> bool {
+        let step = self.step().map(|(_, step)| step);
+        matches!(step, Some(Step::Rising(_) | Step::Returning(_)))
     }
 
     /// 一覧から出ているカセット。動き終わって、まだ [`Slot::advance`] で片付けていないときも含む。
