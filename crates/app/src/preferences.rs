@@ -11,6 +11,7 @@ use eframe::egui::{
 use crate::casing;
 use crate::colors::{AMBER, FAINT, HIGHLIGHT, INK, TEXT};
 use crate::controls::{is_decided, is_newly_pressed};
+use crate::disc_mark::DiscMark;
 use crate::hints::{Cap, Footer};
 use crate::icons::Icon;
 use crate::journal::Journal;
@@ -111,6 +112,8 @@ pub struct Options<'a> {
     /// 組のディスクの枚数と、入っているディスクの番号。組でなければ `None`。
     pub discs: Option<(usize, usize)>,
     pub language: &'a mut Language,
+    /// 棚の、何枚組かのディスクに添える印。
+    pub disc_mark: &'a mut DiscMark,
     /// 本体の色。[`COLORS`] の番号。
     pub casing: &'a mut usize,
     /// 画面だけを出す。
@@ -165,6 +168,7 @@ enum Row {
     Trim,
     Disc,
     Language,
+    DiscMark,
     Size,
     Casing,
     Fullscreen,
@@ -205,6 +209,7 @@ impl Row {
             Self::Trim => text!("settings.trim"),
             Self::Disc => text!("settings.disc"),
             Self::Language => text!("settings.language"),
+            Self::DiscMark => text!("settings.disc_mark"),
             Self::Size => text!("settings.size"),
             Self::Casing => text!("settings.casing"),
             Self::Fullscreen => text!("settings.fullscreen"),
@@ -246,6 +251,15 @@ impl Row {
                     chosen.unwrap_or(0),
                 )
             }
+            Self::DiscMark => {
+                let chosen = DiscMark::ALL
+                    .iter()
+                    .position(|one| one == options.disc_mark);
+                Kind::Choices(
+                    names(&DiscMark::ALL.map(DiscMark::name)),
+                    chosen.unwrap_or(0),
+                )
+            }
             Self::Size => Kind::Choices(
                 names(&[text!("settings.with_casing"), text!("settings.screen_only")]),
                 usize::from(*options.is_bare),
@@ -281,6 +295,7 @@ impl Row {
             Self::Trim => return Some(Change::Trim),
             Self::Disc => return Some(Change::InsertDisc(index)),
             Self::Language => *options.language = Language::ALL[index],
+            Self::DiscMark => *options.disc_mark = DiscMark::ALL[index],
             Self::Size => *options.is_bare = index == 1,
             Self::Casing => *options.casing = index,
             Self::Fullscreen => return Some(Change::ToggleFullscreen),
@@ -347,7 +362,7 @@ impl Row {
 fn rows(section: Section, options: &Options<'_>) -> Vec<Row> {
     let rows: &[Row] = match section {
         Section::Game => &[Row::Trim, Row::Disc],
-        Section::General => &[Row::Language],
+        Section::General => &[Row::Language, Row::DiscMark],
         Section::Screen => &[Row::Size, Row::Casing, Row::Fullscreen],
         Section::Sound => &[Row::Volume, Row::Mute],
         Section::Controller => &[Row::Assign, Row::Controller],
@@ -951,6 +966,7 @@ mod tests {
         is_playing: bool,
         discs: Option<(usize, usize)>,
         language: Language,
+        disc_mark: DiscMark,
         casing: usize,
         is_bare: bool,
         volume: Volume,
@@ -969,6 +985,7 @@ mod tests {
                 is_playing: true,
                 discs: None,
                 language: Language::English,
+                disc_mark: DiscMark::default(),
                 casing: 0,
                 is_bare: false,
                 volume: Volume::default(),
@@ -992,6 +1009,7 @@ mod tests {
                     is_playing: self.is_playing,
                     discs: self.discs,
                     language: &mut self.language,
+                    disc_mark: &mut self.disc_mark,
                     casing: &mut self.casing,
                     is_bare: &mut self.is_bare,
                     is_fullscreen: false,
@@ -1211,6 +1229,20 @@ mod tests {
         // ほかの項目では、何も起きない。
         screen.open(Section::Sound);
         assert_eq!(screen.press(&[Button::West]), None);
+    }
+
+    #[test]
+    fn the_mark_of_sets_can_be_changed() {
+        let mut screen = Screen::new();
+        screen.open(Section::General);
+        screen.press(&[Button::Down]);
+        for expected in [DiscMark::Picture, DiscMark::Count, DiscMark::Count] {
+            screen.press(&[Button::Right]);
+            assert_eq!(screen.disc_mark, expected);
+        }
+        screen.press(&[Button::East]);
+        assert_eq!(screen.disc_mark, DiscMark::Both);
+        assert_eq!(screen.language, Language::English);
     }
 
     #[test]

@@ -12,6 +12,8 @@ mod covers;
 mod customize;
 mod details;
 mod disc;
+mod disc_mark;
+mod disc_picker;
 mod film;
 mod folders;
 mod font;
@@ -287,6 +289,7 @@ impl App {
         app.logged_settings = app.settings.clone();
         app.logged_volume = (app.volume.shown_level(), app.volume.is_muted());
         app.shelf.set_view(app.settings.shelf.clone());
+        app.shelf.set_disc_mark(app.settings.disc_mark);
         app.load_shelf();
         app
     }
@@ -936,12 +939,20 @@ impl App {
         let (mut casing, mut is_bare) = (self.settings.casing(), self.settings.is_bare);
         let mut is_controller_shown = self.settings.is_controller_shown;
         let mut chosen_language = language();
-        let before = (chosen_language, casing, is_bare, is_controller_shown);
+        let mut disc_mark = self.settings.disc_mark;
+        let before = (
+            chosen_language,
+            casing,
+            is_bare,
+            is_controller_shown,
+            disc_mark,
+        );
         let count = self.game.count();
         let options = preferences::Options {
             is_playing,
             discs: (is_playing && count > 1).then(|| (count, self.game.inserted())),
             language: &mut chosen_language,
+            disc_mark: &mut disc_mark,
             casing: &mut casing,
             is_bare: &mut is_bare,
             is_fullscreen: self.was_fullscreen,
@@ -958,7 +969,14 @@ impl App {
         let gamepad = self.controls.as_ref().and_then(Controls::gamepad);
         let gamepad = gamepad.map(|_| &self.settings.gamepad);
         let change = preferences.show(context, pressed, gamepad, &mut self.screens, options);
-        if (chosen_language, casing, is_bare, is_controller_shown) != before {
+        if (
+            chosen_language,
+            casing,
+            is_bare,
+            is_controller_shown,
+            disc_mark,
+        ) != before
+        {
             if chosen_language != language() {
                 self.choose_language(chosen_language);
             }
@@ -967,6 +985,8 @@ impl App {
             }
             self.settings.is_bare = is_bare;
             self.settings.is_controller_shown = is_controller_shown;
+            self.settings.disc_mark = disc_mark;
+            self.shelf.set_disc_mark(disc_mark);
             self.save_settings();
         }
         match change {

@@ -639,7 +639,7 @@ mod tests {
         let discs: Vec<_> = (1..=count)
             .map(|disc| format!("/G (Disc {disc}).cue").into())
             .collect();
-        let sets = crate::sets::group(&discs, |_| Default::default());
+        let sets = crate::sets::group(&discs, |_| Default::default(), |_| None);
         let mut screen = Screen::new();
         let shelf = crate::shelf::Shelf::default();
         let cartridge = shelf.playing(&sets[0], &screen.context);

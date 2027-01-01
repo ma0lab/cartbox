@@ -23,6 +23,8 @@ use crate::console::{self, Console};
 use crate::controls::{is_decided, is_newly_pressed, is_shortcut};
 use crate::customize::{Change, Customize, Discs};
 use crate::details::{self, About, Details};
+use crate::disc_mark::DiscMark;
+use crate::disc_picker::{self, DiscPicker};
 use crate::icons::Icon;
 use crate::journal::Journal;
 use crate::looks::{COLORS, Look, Looks, Shell};
@@ -71,12 +73,6 @@ const ABOVE: f32 = 12.0;
 const RETRY: Duration = Duration::from_secs(2);
 /// ゲームから戻って、明るくなりきるまでの時間。
 const APPEAR: Duration = Duration::from_millis(430);
-
-/// 組のディスクを重ねて出す数の上限と、隣とのずれ。ずれは、2枚のときと、もっと多いとき。
-const STACKED: usize = 3;
-const STACK_STEPS: [Vec2; 2] = [vec2(13.0, -9.0), vec2(9.0, -6.5)];
-/// 重ねるときに、1枚を小さくする長さ。
-const STACK_SHRINK: f32 = 12.0;
 
 const LABEL_BAND: Color32 = Color32::from_rgb(0xC4, 0xC5, 0xCA);
 
@@ -181,6 +177,12 @@ pub struct Shelf {
     /// 足したばかりのゲーム。
     added: Option<Added>,
     slot: Slot,
+    /// 組の、差すディスクを選ぶ画面。
+    picking: Option<DiscPicker>,
+    /// 選ぶ画面から差すときの、ディスクが出る場所。
+    launch: Option<Rect>,
+    /// 組のディスクに添える印。
+    disc_mark: DiscMark,
     /// ゲームから戻って、明るくなり始めた時刻。
     appeared_at: Option<Instant>,
     customizing: Option<Customize>,
@@ -218,6 +220,10 @@ impl Shelf {
 
     pub fn set_view(&mut self, view: View) {
         self.browse.view = view;
+    }
+
+    pub fn set_disc_mark(&mut self, mark: DiscMark) {
+        self.disc_mark = mark;
     }
 
     /// 棚に出すカセットの番号を、出す順に返す。
@@ -419,7 +425,11 @@ impl Shelf {
         if system.cartridge_shape != CartridgeShape::Disc {
             return games.into_iter().map(GameFiles::single).collect();
         }
-        sets::group(&games, |disc| self.sets.get(system.id, disc))
+        let title = |disc: &Path| {
+            let title = systems::title(disc, &sets::stem(disc));
+            title.map(|title| title.to_string())
+        };
+        sets::group(&games, |disc| self.sets.get(system.id, disc), title)
     }
 
     /// `game` を始めるときに読むファイル。組の2枚目からのディスクなら、それを入れて始める。
@@ -722,7 +732,7 @@ impl Shelf {
         let change = details.show(context, pressed, &about)?;
         self.details = None;
         match change {
-            details::Change::Play => self.slot.start(index),
+            details::Change::Play => self.start(index),
             details::Change::Favorite => {
                 let failure = self.toggle_favorite(index).err();
                 self.leave_hidden(index);
@@ -749,11 +759,13 @@ impl Shelf {
 
     /// 一覧に重ねて、メニューを出しているか。
     fn has_popup(&self) -> bool {
-        self.details.is_some() || self.browse.is_choosing_order()
+        let is_picking = self.picking.as_ref().is_some_and(DiscPicker::is_open);
+        self.details.is_some() || self.browse.is_choosing_order() || is_picking
     }
 
     fn close_popups(&mut self) {
         self.details = None;
+        self.picking = None;
         self.browse.close_orders();
     }
 
@@ -855,6 +867,10 @@ impl Shelf {
         if pressed.is_pressed(Button::North) {
             self.customize();
         }
+        if self.picking.is_some() {
+            // 後ろの一覧を動かさない。
+            context.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
+        }
         let mut hole = Pos2::ZERO;
         let mut grid = None;
         show_console(context, |ui, console| {
@@ -900,6 +916,7 @@ impl Shelf {
                     }
                 } else {
                     grid = Some(self.show_cartridges(ui, pressed));
+                    self.show_discs(ui, popup_pressed);
                 }
             });
         self.browse.show_orders(context, popup_pressed);
@@ -1132,10 +1149,75 @@ impl Shelf {
     }
 
     /// `index` のカセットを差す。もう差さっていれば、電源を入れる。
+    /// 組なら、差すディスクを選ぶ画面を出す。
     fn choose(&mut self, index: usize) {
         let cartridge = self.cartridges.get(index);
-        if cartridge.is_some_and(|cartridge| cartridge.system.is_playable) {
+        let Some(cartridge) = cartridge.filter(|cartridge| cartridge.system.is_playable) else {
+            return;
+        };
+        if cartridge.files.count() > 1 && !self.slot.is_busy() {
+            let disc = cartridge.files.inserted();
+            let inserted = (self.slot.inserted() == Some(index)).then_some(disc);
+            self.picking = Some(DiscPicker::new(index, disc, inserted));
+        } else {
             self.slot.choose(index);
+        }
+    }
+
+    /// `index` を始める。差さっていなければ、前に遊んだときのディスクに戻してから差す。
+    fn start(&mut self, index: usize) {
+        // 動いている途中なら、いま差しているディスクのまま始める。
+        if !self.slot.is_busy() && self.slot.inserted() != Some(index) {
+            let Cartridge { files, system, .. } = &mut self.cartridges[index];
+            let saved = self.sets.get(system.id, files.first()).inserted;
+            let disc = saved.and_then(|disc| files.position(&disc));
+            files.insert(disc.unwrap_or(0));
+        }
+        self.slot.start(index);
+    }
+
+    /// 差すディスクを選ぶ画面を、一覧に重ねて出す。
+    fn show_discs(&mut self, ui: &Ui, pressed: Buttons) {
+        let Some(picker) = &mut self.picking else {
+            return;
+        };
+        let index = picker.cartridge;
+        // 選んだものが口へ動き始めたか、選ぶ前に電源を入れたら、消す。
+        if self.slot.is_busy() && !(picker.is_chosen() && self.slot.is_leaving()) {
+            picker.close();
+        }
+        if picker.is_gone() {
+            self.picking = None;
+            return;
+        }
+        self.load_label(index, ui.ctx());
+        let (Some(picker), cartridge) = (&mut self.picking, &self.cartridges[index]) else {
+            return;
+        };
+        let change = picker.show(
+            ui,
+            pressed,
+            cartridge.name(),
+            (cartridge.files.count(), cartridge.size().x),
+            |painter, place, is_selected| {
+                if is_selected {
+                    draw_glow(painter, place, cartridge.system.cartridge_shape);
+                }
+                cartridge.draw(painter, place);
+            },
+        );
+        match change {
+            Some(disc_picker::Change::Insert(disc, _)) if picker.inserted == Some(disc) => {
+                self.slot.choose(index);
+            }
+            Some(disc_picker::Change::Insert(disc, place)) => {
+                picker.choose(disc);
+                self.launch = Some(place);
+                self.cartridges[index].files.insert(disc);
+                self.slot.replace(index);
+            }
+            Some(disc_picker::Change::Close) => picker.close(),
+            None => {}
         }
     }
 
@@ -1147,8 +1229,9 @@ impl Shelf {
             if !was_selected {
                 self.reveal = Reveal::Selected;
             }
-            // もう差さっているものを選んだだけで、始めてしまわないようにする。
-            if self.slot.inserted() == Some(index) && !was_selected {
+            // もう差さっているものを選んだだけで、始めてしまわないようにする。組は、選ぶ画面が出るだけ。
+            let is_set = self.cartridges[index].files.count() > 1;
+            if self.slot.inserted() == Some(index) && !was_selected && !is_set {
                 return;
             }
         }
@@ -1161,33 +1244,21 @@ impl Shelf {
         let is_selected = index == self.selected;
         // 差しているカセットは、棚には無い。
         let is_away = self.slot.away() == Some(index);
-        let icon = icon_place(place, cartridge.size(), is_selected);
-        // 組のディスクは、後ろの分が棚に残る。
-        if !is_away || cartridge.files.count() > 1 {
+        let shape = cartridge.system.cartridge_shape;
+        let icon = icon_place(place, cartridge.size(), is_selected && !is_away);
+        if is_away {
+            draw_gap(painter, icon, shape, is_selected);
+        } else {
             let floor = pos2(icon.center().x, place.bottom() - board::FLOOR);
             board::draw_shadow(painter, floor, icon.width());
+            if is_selected {
+                draw_glow(painter, icon, shape);
+            }
+            cartridge.draw(painter, icon);
         }
-        // 差している組は、棚に残っている次のディスクを光らせる。
-        let seen = cartridge.stack(icon).nth(usize::from(is_away));
-        if let Some(seen) = seen.filter(|_| is_selected) {
-            draw_glow(painter, seen, cartridge.system.cartridge_shape);
-        }
-        if is_away && cartridge.files.count() == 1 {
-            let place = icon_place(place, cartridge.size(), false);
-            draw_gap(
-                painter,
-                place,
-                cartridge.system.cartridge_shape,
-                is_selected,
-            );
-        }
-        for place in cartridge.stack(icon).skip(1).rev() {
-            cartridge.draw(painter, place);
-            let radius = place.width() / 2.0;
-            painter.circle_filled(place.center(), radius, Color32::from_black_alpha(70));
-        }
-        if !is_away {
-            cartridge.draw(painter, cartridge.front(icon));
+        let count = cartridge.files.count();
+        if count > 1 {
+            self.disc_mark.draw(painter, icon, count);
         }
     }
 
@@ -1290,7 +1361,7 @@ impl Shelf {
             if !self.slot.is_busy() {
                 self.reveal = self.reveal.max(Reveal::Sideways);
             }
-            self.slot.start(self.selected);
+            self.start(self.selected);
         }
     }
 
@@ -1379,7 +1450,7 @@ impl Shelf {
             let size = cartridge.size();
             Rect::from_center_size(screen.center_top() - vec2(0.0, size.y), size)
         };
-        cartridge.front(place.unwrap_or_else(outside))
+        place.unwrap_or_else(outside)
     }
 
     /// `hole` に差さっているカセットか、一覧との間を動いているカセットを出す。
@@ -1412,7 +1483,9 @@ impl Shelf {
             let layer = egui::LayerId::background();
             let painter = egui::Painter::new(context.clone(), layer, clip);
             if let Some(progress) = away {
-                let icon = self.home(index, grid, context.content_rect());
+                let launch = self.launch.filter(|_| matches!(step, Step::Coming(_)));
+                let home = || self.home(index, grid, context.content_rect());
+                let icon = launch.unwrap_or_else(home);
                 cartridge.draw_flying(&painter, place, icon, ease_in_ease_out(progress));
             } else {
                 cartridge.draw(&painter, place);
@@ -1431,6 +1504,8 @@ impl Shelf {
         }
         if self.slot.is_busy() {
             context.request_repaint();
+        } else {
+            self.launch = None;
         }
         let cartridge = self.cartridges.get(started?)?;
         Some(Request::Open(cartridge.path().to_owned()))
@@ -1542,21 +1617,6 @@ impl Cartridge {
             kind.push_str(&text!("shelf.disc_count", count = self.files.count()));
         }
         kind
-    }
-
-    /// `icon` に小さく出すときの、一番手前の場所。
-    fn front(&self, icon: Rect) -> Rect {
-        self.stack(icon).next().unwrap_or(icon)
-    }
-
-    /// `icon` の中で、組のディスクを少しずつずらして重ねる場所。手前から順に並べる。
-    fn stack(&self, icon: Rect) -> impl DoubleEndedIterator<Item = Rect> + ExactSizeIterator {
-        let count = self.files.count().min(STACKED);
-        let step = STACK_STEPS[usize::from(count > 2)];
-        let shrink = if count > 1 { STACK_SHRINK } else { 0.0 };
-        let front = icon.shrink(shrink / 2.0);
-        let front = front.translate(-step * (count - 1) as f32 / 2.0);
-        (0..count).map(move |index| front.translate(step * index as f32))
     }
 
     /// 自分で選んだ絵として、`picture` のうち `range` の範囲を貼る。
@@ -3187,35 +3247,228 @@ mod tests {
         assert_eq!(shelf.slot.inserted(), Some(0));
     }
 
-    /// 組のディスクは、差していない分が棚に残り、選んでいれば光る。
+    /// 組のゲームの棚での場所と、選ぶ画面での `disc` 枚目の場所。
+    fn set_places(shelf: &mut Shelf, context: &egui::Context, disc: usize) -> [Pos2; 2] {
+        let [width, height] = crate::SIZE;
+        let list = Rect::from_min_size(Pos2::ZERO, vec2(width, height - console::HEIGHT));
+        let cartridge = &shelf.cartridges[0];
+        let (count, size) = (cartridge.files.count(), cartridge.size().x);
+        let picked = disc_picker::tests::place(list, count, size, disc);
+        [place(shelf, context, 0).center(), picked.center()]
+    }
+
+    /// 動きの続きを、終わりまで進める。始めるゲームがあれば返す。
+    fn finish(shelf: &mut Shelf, context: &egui::Context) -> Option<Request> {
+        let mut chosen = None;
+        for _ in 0..30 {
+            shelf.slot.skip(Duration::from_millis(150));
+            chosen = frame(shelf, context, &[], &[]).or(chosen);
+        }
+        chosen
+    }
+
     #[test]
-    fn the_other_discs_of_an_inserted_set_stay() {
+    fn a_disc_of_a_set_is_chosen_before_it_is_inserted() {
         let folder = TestFolder::new();
-        let mut shelf = shelf_of_discs(&folder, &["A (Disc 1)", "A (Disc 2)", "B"]);
+        let names = ["G (Disc 1)", "G (Disc 2)", "G (Disc 3)", "G (Disc 4)"];
+        let mut shelf = shelf_of_discs(&folder, &names);
         let context = egui::Context::default();
-        let count = |shelf: &mut Shelf| {
-            let output = settle(shelf, &context, crate::SIZE);
-            let shapes = output.shapes.iter();
-            // 上に大きく出したものと、下の本体は除く。
-            let list = FEATURED_HEIGHT - 5.0..=crate::SIZE[1] - console::HEIGHT + 5.0;
-            let on_shelf = shapes.filter(|clipped| {
-                let clip = clipped.clip_rect;
-                list.contains(&clip.top()) && list.contains(&clip.bottom())
-            });
-            on_shelf.count()
-        };
-        assert_eq!(shelf.cartridges[0].files.count(), 2);
-        shelf.selected = 1;
-        shelf.slot = Slot::default();
-        let both = count(&mut shelf);
+        settle(&mut shelf, &context, crate::SIZE);
+        let [set, third] = set_places(&mut shelf, &context, 2);
+        let is_open = |shelf: &Shelf| shelf.picking.as_ref().is_some_and(DiscPicker::is_open);
+
+        assert_eq!(click(&mut shelf, &context, set), None);
+        assert!(is_open(&shelf) && !shelf.slot.is_busy());
+        wait(&context);
+        click(&mut shelf, &context, third);
+        assert!(!is_open(&shelf) && shelf.slot.is_busy());
+        assert_eq!(shelf.launch.unwrap().center().x, third.x);
+        assert_eq!(finish(&mut shelf, &context), None);
+        assert_eq!(shelf.slot.inserted(), Some(0));
+        assert_eq!(shelf.cartridges[0].files.inserted(), 2);
+
+        // 差さっているものを選ぶと、そのディスクで始まる。
+        wait(&context);
+        shelf.picking = None;
+        click(&mut shelf, &context, set);
+        assert!(is_open(&shelf));
+        wait(&context);
+        click(&mut shelf, &context, third);
+        let game = folder.path().join("G (Disc 1).cue");
+        assert_eq!(
+            finish(&mut shelf, &context),
+            Some(Request::Open(game.clone()))
+        );
+        assert_eq!(shelf.files(&game).inserted(), 2);
+    }
+
+    #[test]
+    fn an_inserted_disc_is_replaced_by_another_one() {
+        let folder = TestFolder::new();
+        let mut shelf = shelf_of_discs(&folder, &["G (Disc 1)", "G (Disc 2)"]);
+        let context = egui::Context::default();
+        settle(&mut shelf, &context, crate::SIZE);
         shelf.slot = Slot::new(Some(0));
-        let one = count(&mut shelf);
-        assert!(one < both);
-        shelf.selected = 0;
-        assert!(count(&mut shelf) > 0);
-        // 光の分だけ、選んでいないときより多い。
-        shelf.slot = Slot::default();
-        assert!(count(&mut shelf) > one);
+        // 決めるボタンで開き、右を選んで決める。
+        frame(&mut shelf, &context, &[Button::East], &[]);
+        assert!(shelf.has_popup());
+        frame(&mut shelf, &context, &[Button::Right], &[]);
+        frame(&mut shelf, &context, &[Button::East], &[]);
+        // 前のディスクが抜けるまでは、選ぶ画面に置いておく。
+        assert!(shelf.slot.is_leaving() && shelf.picking.is_some());
+        assert_eq!(finish(&mut shelf, &context), None);
+        assert_eq!(shelf.slot.inserted(), Some(0));
+        assert_eq!(shelf.cartridges[0].files.inserted(), 1);
+        assert!(shelf.launch.is_none());
+    }
+
+    #[test]
+    fn the_discs_are_closed_without_inserting() {
+        let folder = TestFolder::new();
+        let mut shelf = shelf_of_discs(&folder, &["G (Disc 1)", "G (Disc 2)"]);
+        let context = egui::Context::default();
+        settle(&mut shelf, &context, crate::SIZE);
+        let [set, _] = set_places(&mut shelf, &context, 0);
+        for way in 0..3 {
+            wait(&context);
+            click(&mut shelf, &context, set);
+            assert!(shelf.has_popup(), "{way}");
+            wait(&context);
+            match way {
+                0 => drop(click(&mut shelf, &context, pos2(10.0, 10.0))),
+                1 => drop(frame(&mut shelf, &context, &[Button::South], &[])),
+                _ => {
+                    let escape = key(Key::Escape, Modifiers::NONE);
+                    frame(&mut shelf, &context, &[], &[escape]);
+                }
+            }
+            assert!(!shelf.has_popup() && !shelf.slot.is_busy(), "{way}");
+        }
+        assert_eq!(shelf.slot.inserted(), None);
+    }
+
+    /// 続けて押した2回目は、選ぶ画面に当たっても、選んだことにも閉じたことにもしない。
+    #[test]
+    fn a_double_click_on_a_set_only_opens_the_discs() {
+        let folder = TestFolder::new();
+        let mut shelf = shelf_of_discs(&folder, &["G (Disc 1)", "G (Disc 2)"]);
+        let context = egui::Context::default();
+        settle(&mut shelf, &context, crate::SIZE);
+        let [set, second] = set_places(&mut shelf, &context, 1);
+        // 2回目が、背景に当たるときと、ディスクに当たるとき。
+        for again in [set, second] {
+            wait(&context);
+            shelf.picking = None;
+            click(&mut shelf, &context, set);
+            click(&mut shelf, &context, again);
+            assert!(shelf.has_popup() && !shelf.slot.is_busy(), "{again}");
+        }
+    }
+
+    #[test]
+    fn dragging_over_the_discs_does_not_move_the_list() {
+        let folder = TestFolder::new();
+        put_games(&folder, (10..40).map(|index| format!("H{index}.cue")));
+        let mut shelf = shelf_of_discs(&folder, &["G (Disc 1)", "G (Disc 2)"]);
+        let context = egui::Context::default();
+        crate::font::install(&context);
+        settle(&mut shelf, &context, crate::SIZE);
+        let [set, disc] = set_places(&mut shelf, &context, 0);
+        // 棚の組に添えた、枚数の印の場所。
+        let mark = |shelf: &mut Shelf| {
+            let output = settle(shelf, &context, crate::SIZE);
+            card_place(&output, "2").map(|place| place.center())
+        };
+        let drag = |shelf: &mut Shelf, from: Pos2| {
+            let [moved, press, _] = click_events(from, PointerButton::Primary);
+            frame(shelf, &context, &[], &[moved]);
+            frame(shelf, &context, &[], &[press]);
+            let mut at = from;
+            for _ in 0..10 {
+                at.y -= 8.0;
+                frame(shelf, &context, &[], &[Event::PointerMoved(at)]);
+            }
+            let [_, _, release] = click_events(at, PointerButton::Primary);
+            frame(shelf, &context, &[], &[release]);
+        };
+        let before = mark(&mut shelf);
+        assert!(before.is_some());
+        click(&mut shelf, &context, set);
+        for from in [pos2(60.0, 560.0), disc] {
+            drag(&mut shelf, from);
+            assert!(shelf.has_popup(), "{from}");
+            assert_eq!(mark(&mut shelf), before, "{from}");
+        }
+        // 選ぶ画面が無ければ、同じ動かし方で動く。
+        shelf.picking = None;
+        drag(&mut shelf, pos2(60.0, 560.0));
+        assert_ne!(mark(&mut shelf), before);
+    }
+
+    #[test]
+    fn a_disc_is_inserted_instead_of_another_game() {
+        let folder = TestFolder::new();
+        let mut shelf = shelf_of_discs(&folder, &["G (Disc 1)", "G (Disc 2)", "Y"]);
+        let context = egui::Context::default();
+        settle(&mut shelf, &context, crate::SIZE);
+        shelf.slot = Slot::new(Some(1));
+        let [set, second] = set_places(&mut shelf, &context, 1);
+        click(&mut shelf, &context, set);
+        wait(&context);
+        click(&mut shelf, &context, second);
+        // 前のゲームが抜けるまでは、選ぶ画面に置いておく。
+        assert!(shelf.slot.is_leaving() && !shelf.has_popup());
+        assert!(shelf.picking.as_ref().is_some_and(DiscPicker::is_chosen));
+        assert_eq!(finish(&mut shelf, &context), None);
+        assert_eq!(shelf.slot.inserted(), Some(0));
+        assert_eq!(shelf.cartridges[0].files.inserted(), 1);
+    }
+
+    #[test]
+    fn the_discs_are_closed_by_reloading_or_the_power() {
+        let folder = TestFolder::new();
+        let mut shelf = shelf_of_discs(&folder, &["G (Disc 1)", "G (Disc 2)", "Y"]);
+        let context = egui::Context::default();
+        settle(&mut shelf, &context, crate::SIZE);
+        let [set, _] = set_places(&mut shelf, &context, 0);
+        click(&mut shelf, &context, set);
+        assert!(shelf.has_popup());
+        shelf.load(folder.path()).unwrap();
+        assert!(shelf.picking.is_none());
+
+        // 電源を入れたら、選んでいたものではなく、差さっているもので始まる。
+        shelf.slot = Slot::new(Some(1));
+        wait(&context);
+        click(&mut shelf, &context, set);
+        assert!(shelf.has_popup());
+        shelf.slot.press_power();
+        frame(&mut shelf, &context, &[], &[]);
+        assert!(!shelf.has_popup());
+        let game = folder.path().join("Y.cue");
+        assert_eq!(finish(&mut shelf, &context), Some(Request::Open(game)));
+    }
+
+    /// 「つづきから」は、選ぶ画面を出さず、前に遊んだときのディスクで始める。
+    #[test]
+    fn a_set_is_continued_without_choosing() {
+        let folder = TestFolder::new();
+        let mut shelf = shelf_of_discs(&folder, &["G (Disc 1)", "G (Disc 2)", "Y"]);
+        let context = egui::Context::default();
+        settle(&mut shelf, &context, crate::SIZE);
+        let [one, two] = [1, 2].map(|disc| folder.path().join(format!("G (Disc {disc}).cue")));
+        shelf.remember_disc(&shelf.files(&two)).unwrap();
+        // 差しただけのディスクは、別のゲームを差したら使わない。差さっていれば、そのまま始める。
+        for (inserted, disc, expected) in [(None, 1, 1), (Some(1), 0, 1), (Some(0), 0, 0)] {
+            wait(&context);
+            shelf.slot = Slot::new(inserted);
+            shelf.cartridges[0].files.insert(disc);
+            let button = pos2(250.0, FEATURED_HEIGHT / 2.0 + 20.0);
+            click(&mut shelf, &context, button);
+            assert!(shelf.picking.is_none());
+            let request = finish(&mut shelf, &context);
+            assert_eq!(request, Some(Request::Open(one.clone())), "{inserted:?}");
+            assert_eq!(shelf.files(&one).inserted(), expected, "{inserted:?}");
+        }
     }
 
     /// 重ねた画面を出している間は、上のボタンの所を押しても、始まらない。
@@ -3600,6 +3853,11 @@ mod tests {
     fn a_set_named_by_serial_shows_the_title_of_the_first_disc() {
         let folder = TestFolder::new();
         let mut shelf = shelf_of_discs(&folder, &["SLPS-01919", "SLPS-01920"]);
+        // 自分で選ばなくても、題名で組になる。
+        assert_eq!(shelf.cartridges.len(), 1);
+        assert_eq!(shelf.cartridges[0].files.count(), 2);
+        // 外したものは、別に並ぶ。
+        shelf.set_discs(0, Vec::new()).unwrap();
         let apart = [("To Heart", 1), ("To Heart（ディスク2）", 1)];
         assert_eq!(sets(&shelf), apart);
         let second = folder.path().join("SLPS-01920.cue");
@@ -3709,28 +3967,6 @@ mod tests {
         let line = tool.lines().pop().unwrap();
         for name in ["A", "GAME-1"] {
             assert!(line.contains(&format!(r#"{{"system":"ps1","name":"{name}"}}"#)));
-        }
-    }
-
-    #[test]
-    fn stacked_discs_stay_in_their_place() {
-        let folder = TestFolder::new();
-        let names = [1, 2, 3, 4, 5].map(|disc| format!("G (Disc {disc})"));
-        let card = Rect::from_min_size(Pos2::ZERO, vec2(150.0, browse::CARD_HEIGHT));
-        for count in 1..=names.len() {
-            let names: Vec<_> = names[..count].iter().map(String::as_str).collect();
-            let shelf = shelf_of_discs(&folder, &names);
-            let cartridge = &shelf.cartridges[0];
-            assert_eq!(cartridge.files.count(), count);
-            for is_selected in [false, true] {
-                let icon = icon_place(card, cartridge.size(), is_selected);
-                assert_eq!(cartridge.stack(icon).len(), count.min(STACKED));
-                for place in cartridge.stack(icon) {
-                    assert!(card.contains_rect(place), "{count}");
-                    // 棚板の手前の面に、重ならない。
-                    assert!(place.bottom() < card.bottom() - board::FACE);
-                }
-            }
         }
     }
 }
