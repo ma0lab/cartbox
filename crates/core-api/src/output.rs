@@ -22,6 +22,29 @@ impl<'a> Frame<'a> {
     }
 }
 
+/// 3D を描く細かさ。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Detail {
+    /// 元のまま。細かい画面は作らない。
+    #[default]
+    Original,
+    /// 縦と横に2倍。
+    Double,
+    /// 縦と横に4倍。遊びながらでは、間に合わないことがある。
+    Quadruple,
+}
+
+impl Detail {
+    /// 1ドットを、縦と横に分ける数。
+    pub fn scale(self) -> usize {
+        match self {
+            Self::Original => 1,
+            Self::Double => 2,
+            Self::Quadruple => 4,
+        }
+    }
+}
+
 /// 音。左右交互に並ぶ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Audio<'a> {

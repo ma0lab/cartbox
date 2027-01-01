@@ -20,7 +20,7 @@ mod wait;
 pub use bus::Ps1Bus;
 use card::Card;
 use cartbox_core_api::{
-    Audio, Button, CartridgeShape, Core, Disc, Firmware, Frame, Input, LoadError, Media,
+    Audio, Button, CartridgeShape, Core, Detail, Disc, Firmware, Frame, Input, LoadError, Media,
     SECTOR_SIZE, SaveError, SaveInfo, System, SystemInfo, TrackKind,
 };
 use cartbox_text::text;
@@ -116,6 +116,7 @@ fn check_disc(disc: &mut dyn Disc) -> Result<(), LoadError> {
 pub struct Machine {
     pub cpu: Cpu,
     pub bus: Ps1Bus,
+    detail: Detail,
 }
 
 impl Machine {
@@ -130,6 +131,7 @@ impl Machine {
         Self {
             cpu: Cpu::default(),
             bus,
+            detail: Detail::default(),
         }
     }
 
@@ -139,10 +141,20 @@ impl Machine {
     }
 }
 
+fn shown((width, height, pixels): (usize, usize, &[u8])) -> Frame<'_> {
+    Frame {
+        width,
+        height,
+        pixels,
+        shown_size: SHOWN_SIZE,
+    }
+}
+
 impl Core for Machine {
     fn reset(&mut self) {
-        let card = self.bus.card_mut().take();
+        let (card, detail) = (self.bus.card_mut().take(), self.detail);
         *self = Self::start(self.bus.take_drive().restarted(), card.map(Card::restarted));
+        self.set_detail(detail);
     }
 
     /// 1画面を映し終えるところまで進める。
@@ -171,13 +183,16 @@ impl Core for Machine {
     }
 
     fn frame(&self) -> Frame<'_> {
-        let (width, height, pixels) = self.bus.video().frame();
-        Frame {
-            width,
-            height,
-            pixels,
-            shown_size: SHOWN_SIZE,
-        }
+        shown(self.bus.video().frame())
+    }
+
+    fn set_detail(&mut self, detail: Detail) {
+        self.detail = detail;
+        self.bus.set_scale(detail.scale());
+    }
+
+    fn fine_frame(&self) -> Frame<'_> {
+        shown(self.bus.video().fine_frame())
     }
 
     fn audio(&self) -> Audio<'_> {
@@ -208,6 +223,7 @@ impl Core for Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::Bus as _;
     use cartbox_test_support::TestDisc;
 
     /// 起動するものが入っていないディスク。
@@ -248,6 +264,81 @@ mod tests {
         assert!(!core.insert_disc(Some(1)));
         core.reset();
         assert!(core.insert_disc(Some(0)));
+    }
+
+    #[test]
+    fn fine_frames_are_kept_after_a_reset() {
+        let mut core = Machine::new(vec![Box::new(disc())]);
+        core.run_frame(&Input::default());
+        assert_eq!(core.fine_frame(), core.frame());
+        core.set_detail(Detail::Double);
+        for _ in 0..2 {
+            // 画面を映す設定にする。
+            let is_written = core.bus.write(0x1F80_1814, cpu::Size::Word, 0x0300_0000);
+            assert_eq!(is_written, Ok(()));
+            core.run_frame(&Input::default());
+            assert_eq!(core.fine_frame().width, 2 * core.frame().width);
+            assert_eq!(core.fine_frame().shown_size, core.frame().shown_size);
+            core.reset();
+        }
+        core.set_detail(Detail::Original);
+        assert_eq!(core.fine_frame(), core.frame());
+    }
+
+    /// 頂点の端数を、メモリの中を写されても見失わない。
+    #[test]
+    fn exact_places_follow_the_value() {
+        const PROGRAM: [u32; 18] = [
+            0x4A18_0001, // 頂点を画面の位置に直す
+            0xE82E_0000, // 結果を 0(r1) へ
+            0x8C22_0000, // 1語で写す
+            0,
+            0xAC22_0004,
+            0x8823_0003, // 2回に分けて写す
+            0x9823_0000,
+            0,
+            0xA823_000B,
+            0xB823_0008,
+            0x4804_7000, // 結果を、レジスタを通して書く
+            0,
+            0xAC24_000C,
+            0x2484_0001, // 1だけ変えた値には、もう付かない
+            0xAC24_0010,
+            0x8C20_0000, // 0番のレジスタには、何も入らない
+            0xAC20_0014,
+            0,
+        ];
+        for detail in [Detail::Double, Detail::Original] {
+            let mut machine = Machine::new(vec![Box::new(disc())]);
+            machine.set_detail(detail);
+            machine.bus.ram_mut()[0x400..][..PROGRAM.len()].copy_from_slice(&PROGRAM);
+            machine.cpu.pc = 0x8000_1000;
+            machine.cpu.r[1] = 0x8000_2000;
+            machine.cpu.cop0.status |= 1 << 30;
+            // 倍率1の回転と、画面までの距離100、奥行き80。
+            for (register, value) in [
+                (0, 0x001E_000A),
+                (1, 80),
+                (32, 0x1000),
+                (34, 0x1000),
+                (36, 0x1000),
+                (58, 100),
+            ] {
+                machine.cpu.gte.write(register, value);
+            }
+            for _ in 0..PROGRAM.len() {
+                machine.step();
+            }
+            let places = [0, 4, 8, 12].map(|offset| {
+                let place = machine.bus.exact(0x8000_2000 + offset).place();
+                place.map(|place| (place.x, place.y, place.depth))
+            });
+            let expected = (detail != Detail::Original).then_some((12.5, 37.5, 80.0));
+            assert_eq!(places, [expected; 4]);
+            for changed in [0x8000_2010, 0x8000_2014] {
+                assert_eq!(machine.bus.exact(changed).place(), None);
+            }
+        }
     }
 
     #[test]

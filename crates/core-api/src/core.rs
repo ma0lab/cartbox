@@ -1,4 +1,4 @@
-use crate::{Audio, Frame, Input, SaveError, SaveInfo, StateError};
+use crate::{Audio, Detail, Frame, Input, SaveError, SaveInfo, StateError};
 
 /// 動作中のゲーム機。画面とは別のスレッドで進める。
 pub trait Core: Send {
@@ -13,6 +13,15 @@ pub trait Core: Send {
 
     /// 画面の映像。大きさは途中で変わることがある。
     fn frame(&self) -> Frame<'_>;
+
+    /// 3D を細かく描いた映像を、どれだけの細かさで作るかを決める。初めは作らない。
+    /// ゲームの動きと、ほかの出力は変わらない。作れない機種では、何も起きない。
+    fn set_detail(&mut self, _detail: Detail) {}
+
+    /// 3D を細かく描いた映像。作っていなければ、[`Core::frame`] と同じ。
+    fn fine_frame(&self) -> Frame<'_> {
+        self.frame()
+    }
 
     /// 直前の1フレームで出た音。鳴っていない間も、フレームと同じ長さの無音を返す。
     fn audio(&self) -> Audio<'_>;

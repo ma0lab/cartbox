@@ -4,15 +4,18 @@
 
 mod beam;
 mod draw;
+mod fine;
 mod paint;
 mod vram;
 
 use beam::Beam;
 pub use beam::Change;
 use draw::{Area, Canvas, Vertex};
+use fine::{Fine, View};
 use paint::{Paint, Palette, Texture, channels, pack, split};
 use vram::{MASK, Vram};
 
+use crate::cpu::gte::exact::Place;
 use crate::timer::Moment;
 
 /// 描く設定（GP0 の E1h）のうち、絵のある図形が自分で決める部分。
@@ -109,6 +112,8 @@ pub struct Video {
 
     receiving: Receiving,
     packet: Vec<u32>,
+    /// `packet` の値ごとの、端数まで求めた位置。細かい絵を作らないときは空。
+    places: Vec<Option<Place>>,
     sending: Option<Transfer>,
     /// 最後に読めた値。
     latch: u32,
@@ -132,6 +137,7 @@ pub struct Video {
 
     pixels: Vec<u8>,
     size: (usize, usize),
+    fine: Option<Fine>,
 }
 
 impl Default for Video {
@@ -142,6 +148,7 @@ impl Default for Video {
             beam: Beam::default(),
             receiving: Receiving::Command,
             packet: Vec::with_capacity(12),
+            places: Vec::with_capacity(12),
             sending: None,
             latch: 0,
             ready_at: 0,
@@ -157,6 +164,7 @@ impl Default for Video {
             origin: 0,
             pixels: Vec::new(),
             size: (0, 0),
+            fine: None,
         };
         video.capture();
         video
@@ -194,6 +202,21 @@ impl Video {
     /// 最後に映し終えた映像。幅・高さと、RGBA各8ビットの並び。
     pub fn frame(&self) -> (usize, usize, &[u8]) {
         (self.size.0, self.size.1, &self.pixels)
+    }
+
+    /// 3D を細かく描いた映像。作っていないときと、動画を流しているときは、[`Video::frame`] と同じ。
+    pub fn fine_frame(&self) -> (usize, usize, &[u8]) {
+        let fine = self.fine.as_ref().and_then(Fine::frame);
+        fine.unwrap_or_else(|| self.frame())
+    }
+
+    /// 3D を、縦横に `scale` 倍の細かさでも描く。1なら、描かない。
+    pub fn set_scale(&mut self, scale: usize) {
+        if self.fine.as_ref().map_or(1, Fine::scale) != scale {
+            self.fine = (scale > 1).then(|| Fine::new(&self.vram, &self.palette, scale));
+            // 命令の途中でも、番号をそろえておく。
+            self.places = vec![None; self.packet.len()];
+        }
     }
 
     /// 1秒に映す画面の数。
@@ -327,21 +350,26 @@ impl Video {
     fn clear_commands(&mut self, now: u64) {
         self.receiving = Receiving::Command;
         self.packet.clear();
+        self.places.clear();
         self.sending = None;
         self.palette.clear();
         self.ready_at = self.ready_at.min(now);
     }
 
-    /// 描く命令（GP0）と、その続き。
-    pub fn write(&mut self, value: u32, now: u64) {
+    /// 描く命令（GP0）と、その続き。`place` は、`value` が頂点のときの、端数まで求めた位置。
+    pub fn write(&mut self, value: u32, place: Option<Place>, now: u64) {
         match self.receiving {
             Receiving::Command => {
                 self.packet.push(value);
+                if self.fine.is_some() {
+                    self.places.push(place);
+                }
                 if self.packet.len() == packet_length(self.packet[0]) {
                     let packet = std::mem::take(&mut self.packet);
                     self.execute(&packet, now);
                     self.packet = packet;
                     self.packet.clear();
+                    self.places.clear();
                 }
             }
             Receiving::Lines {
@@ -371,7 +399,10 @@ impl Video {
             Receiving::Image(mut transfer) => {
                 for half in [value as u16, (value >> 16) as u16] {
                     if let Some(place) = transfer.next() {
-                        self.store(place, half);
+                        let is_stored = self.store(place, half);
+                        if let Some(fine) = self.fine.as_mut().filter(|_| is_stored) {
+                            fine.store(place, self.vram.get(place.0, place.1));
+                        }
                     }
                 }
                 self.receiving = if transfer.next == transfer.len() {
@@ -449,7 +480,18 @@ impl Video {
             y: signed(position >> 16) + signed(self.offset >> 11),
             color: split(color),
             uv: (0, 0),
+            exact: None,
         }
+    }
+
+    /// 命令の `index` 番目の値が頂点のときの、端数まで求めた位置。
+    fn exact(&self, index: usize) -> Option<Place> {
+        let place = (*self.places.get(index)?)?;
+        Some(Place {
+            x: place.x + signed(self.offset) as f32,
+            y: place.y + signed(self.offset >> 11) as f32,
+            ..place
+        })
     }
 
     fn paint(&self, command: u32, texture: Option<Texture>) -> Paint {
@@ -490,6 +532,8 @@ impl Video {
                 bottom,
             },
             hidden: hides.then_some((shown & 1) as i32),
+            fine: self.fine.as_mut(),
+            keeps_dots: true,
         }
     }
 
@@ -509,6 +553,8 @@ impl Video {
                 command
             };
             *vertex = self.vertex(next(), color);
+            let step = 1 + usize::from(is_shaded) + usize::from(is_textured);
+            vertex.exact = self.exact(1 + index * step);
             if is_textured {
                 let word = next();
                 vertex.uv = (word as u8, (word >> 8) as u8);
@@ -526,15 +572,26 @@ impl Video {
                 && !(is_textured && command & SHAPE_RAW != 0),
             ..self.paint(command, texture)
         };
-        for triangle in vertices[..count].windows(3) {
+        let vertices = &vertices[..count];
+        let keeps_dots = is_picture(vertices);
+        for triangle in vertices.windows(3) {
             let triangle = [triangle[0], triangle[1], triangle[2]];
-            let pixels = self.canvas().triangle(paint, triangle);
+            let mut canvas = self.canvas();
+            canvas.keeps_dots = keeps_dots;
+            let pixels = canvas.triangle(paint, triangle);
             let cost = if is_textured {
                 cost::TEXTURED_POLYGON
             } else {
                 shape_cost(&paint)
             };
             self.spend(now, pixels, cost);
+        }
+        // 色の表が読まれるので、元の絵のあとに描く。
+        if !keeps_dots {
+            let Canvas { area, hidden, .. } = self.canvas();
+            if let Some(fine) = &mut self.fine {
+                fine.polygon(&self.vram, &paint, area, hidden, vertices);
+            }
         }
     }
 
@@ -588,6 +645,9 @@ impl Video {
         for y in (y..y + height).filter(|y| hidden != Some((y & 1) as i32)) {
             for x in x..x + width {
                 *self.vram.get_mut(x, y) = color;
+                if let Some(fine) = &mut self.fine {
+                    fine.store((x, y), color);
+                }
             }
         }
         self.spend(now, width * height, cost::FILL);
@@ -600,29 +660,40 @@ impl Video {
 
         let mut source = Transfer::new(packet[1], packet[3]);
         let mut target = Transfer::new(packet[2], packet[3]);
+        let mut dots = Vec::new();
         let mut buffer = [0; BUFFER];
         for _ in 0..source.height {
             let mut left = source.width as usize;
             while left > 0 {
                 let count = left.min(BUFFER);
                 left -= count;
+                dots.clear();
                 for (pixel, (x, y)) in buffer[..count].iter_mut().zip(&mut source) {
                     *pixel = self.vram.get(x, y);
+                    if let Some(fine) = &self.fine {
+                        fine.read((x, y), &mut dots);
+                    }
                 }
-                for (pixel, place) in buffer[..count].iter().zip(&mut target) {
-                    self.store(place, *pixel);
+                for (index, place) in (0..count).zip(&mut target) {
+                    let is_stored = self.store(place, buffer[index]);
+                    if let Some(fine) = self.fine.as_mut().filter(|_| is_stored) {
+                        let size = fine.scale() * fine.scale();
+                        fine.write(place, &dots[index * size..][..size], self.mask & 1 != 0);
+                    }
                 }
             }
         }
         self.spend(now, source.len(), cost::COPY);
     }
 
-    /// 移してきた1ドットを、書き込みを防ぐ設定に従って書く。
-    fn store(&mut self, (x, y): (u32, u32), color: u16) {
+    /// 移してきた1ドットを、書き込みを防ぐ設定に従って書く。書いたら `true` を返す。
+    fn store(&mut self, (x, y): (u32, u32), color: u16) -> bool {
         let pixel = self.vram.get_mut(x, y);
-        if self.mask & 2 == 0 || *pixel & MASK == 0 {
+        let can_write = self.mask & 2 == 0 || *pixel & MASK == 0;
+        if can_write {
             *pixel = color | if self.mask & 1 != 0 { MASK } else { 0 };
         }
+        can_write
     }
 
     /// いま VRAM にあるものを、映像にする。
@@ -665,7 +736,30 @@ impl Video {
                 pixel[..3].copy_from_slice(&color);
             }
         }
+        if let Some(fine) = &mut self.fine {
+            // 24ビットの色は、動画だけに使われる。
+            if is_deep || self.is_off {
+                fine.clear_frame();
+            } else {
+                fine.show(&View {
+                    size: self.size,
+                    columns: offset..offset + count as i32,
+                    rows: top..top + rows as i32,
+                    origin: (left, start),
+                });
+            }
+        }
     }
+}
+
+/// 辺が縦と横にそろった四角で、3D の頂点を使っていないか。2D の絵なので、元のドットのまま描く。
+fn is_picture(vertices: &[Vertex]) -> bool {
+    let [a, b, c, d] = vertices else {
+        return false;
+    };
+    let is_upright = a.y == b.y && c.y == d.y && a.x == c.x && b.x == d.x;
+    let is_sideways = a.x == b.x && c.x == d.x && a.y == c.y && b.y == d.y;
+    (is_upright || is_sideways) && vertices.iter().all(|vertex| vertex.exact.is_none())
 }
 
 fn shape_cost(paint: &Paint) -> u32 {
@@ -691,7 +785,7 @@ mod tests {
 
     fn send(video: &mut Video, words: &[u32]) {
         for word in words {
-            video.write(*word, u64::MAX / 2);
+            video.write(*word, None, u64::MAX / 2);
         }
     }
 

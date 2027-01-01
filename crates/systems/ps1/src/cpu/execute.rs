@@ -1,5 +1,6 @@
 //! 命令の実行。
 
+use super::gte::exact::Exact;
 use super::{Branch, Bus, Cpu, Exception, Size, gte};
 
 /// 割り算にかかるクロック数。
@@ -237,8 +238,19 @@ impl Cpu {
                 right | self.newest(op.rt()) & !low_bytes(bytes)
             }
         };
+        // 4バイトを2回に分けて読む命令でも、そろった番地なら、1回で全部が入る。
+        if bus.tracks_exact() {
+            self.set_exact(op.rt(), bus.exact(address & !3).for_value(value));
+        }
         self.write_later(op.rt(), value);
         Ok(())
+    }
+
+    fn set_exact(&mut self, register: usize, exact: Exact) {
+        // 0番には、何も入らない。
+        if register != 0 {
+            self.exact[register] = exact;
+        }
     }
 
     /// まだレジスタに入っていない、前の命令が読んだ値も含めた、一番新しい値。
@@ -266,7 +278,7 @@ impl Cpu {
         let (start, bytes, value) = match op.0 >> 26 & 7 {
             0 => return self.write(bus, address, Size::Byte, value),
             1 => return self.write(bus, address, Size::Half, value),
-            3 => return self.write(bus, address, Size::Word, value),
+            3 => (address, 4, value),
             2 => {
                 let bytes = (address & 3) + 1;
                 (address & !3, bytes, value >> (32 - 8 * bytes))
@@ -276,6 +288,9 @@ impl Cpu {
                 (address, bytes, value)
             }
         };
+        if bytes == 4 && bus.tracks_exact() {
+            bus.set_exact(start, self.exact[op.rt()].for_value(value));
+        }
         self.write(bus, start, Size::of(bytes), value)
     }
 
@@ -323,10 +338,13 @@ impl Cpu {
                 bus.wait_until(self.gte_ready);
                 let register = op.rd() + 16 * source;
                 self.write_later(op.rt(), self.gte.read(register));
+                self.set_exact(op.rt(), self.gte.exact(register));
             }
             target @ (4 | 6) => {
                 let register = op.rd() + 16 * (target - 4);
                 self.gte.write(register, t);
+                let exact = self.exact[op.rt()].for_value(t);
+                self.gte.set_exact(register, exact);
             }
             // 条件はいつも成り立たない。
             8 => self.branch_if(op.rt() & 1 == 0, op),
@@ -357,9 +375,16 @@ impl Cpu {
         if op.0 & 1 << 29 == 0 {
             let value = self.read(bus, address, Size::Word)?;
             self.gte.write(op.rt(), value);
+            if bus.tracks_exact() {
+                let exact = bus.exact(address).for_value(value);
+                self.gte.set_exact(op.rt(), exact);
+            }
             return Ok(());
         }
         bus.wait_until(self.gte_ready);
+        if bus.tracks_exact() {
+            bus.set_exact(address, self.gte.exact(op.rt()));
+        }
         self.write(bus, address, Size::Word, self.gte.read(op.rt()))
     }
 }

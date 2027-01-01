@@ -61,8 +61,8 @@ mod mac {
     const FIRST_QUEUE: usize = 4;
     /// これだけ待っても進まなければ、OS が、画面か音の続きを待っているとみなす。
     const STARVED: Duration = Duration::from_millis(20);
-    /// 続きを待っているときに、ためてよい画面の数。5秒ほど。
-    const LONGEST_QUEUE: usize = 300;
+    /// 続きを待っているときに、ためてよい画面の数。2秒ほど。細かく描いた画面は、1つで6MB ある。
+    const LONGEST_QUEUE: usize = 120;
 
     /// AVAssetWriterStatusFailed。
     const FAILED: isize = 3;

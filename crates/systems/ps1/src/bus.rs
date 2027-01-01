@@ -6,6 +6,7 @@ use crate::SAMPLE_CYCLES;
 use crate::audio::{self, Audio};
 use crate::bios::BIOS_SIZE;
 use crate::card::Card;
+use crate::cpu::gte::exact::Exact;
 use crate::cpu::{Bus, BusError, Size};
 use crate::dma::{self, ADDRESS_MASK, Chunk, Dma, LIST_END, Mode};
 use crate::interrupt::{self, Interrupts};
@@ -41,6 +42,9 @@ const WRITE_QUEUE: u64 = 4;
 const LIST_CYCLES: u64 = 6;
 /// DMA が、音の部品と32ビットをやり取りするのにかかるクロック数。
 const SOUND_DMA_CYCLES: u32 = 4;
+
+/// 画像の部品に、描く命令を書くレジスタ。
+const DRAWING: u32 = 0x810;
 
 /// ディスクのドライブのレジスタ。
 const DRIVE: u32 = 0x800;
@@ -79,6 +83,10 @@ pub struct Ps1Bus {
     video: Video,
     /// 映し終えた画面の数。
     frames: u64,
+    /// メインメモリとスクラッチパッドの値の、端数まで求めた位置。細かい絵を作らないときは空。
+    exact: Box<[Exact]>,
+    /// CPU が画像の部品に書く値の、端数まで求めた位置。
+    exact_drawing: Exact,
 }
 
 impl Ps1Bus {
@@ -110,6 +118,8 @@ impl Ps1Bus {
             dma_ready_at: 0,
             video: Video::default(),
             frames: 0,
+            exact: Box::default(),
+            exact_drawing: Exact::default(),
         };
         bus.scheduler.set(Event::Video, Some(bus.video.next_time()));
         bus.scheduler.set(Event::Sound, Some(SAMPLE_CYCLES));
@@ -118,6 +128,19 @@ impl Ps1Bus {
 
     pub fn video(&self) -> &Video {
         &self.video
+    }
+
+    /// 3D を、縦横に `scale` 倍の細かさでも描く。1なら、描かない。
+    pub fn set_scale(&mut self, scale: usize) {
+        self.video.set_scale(scale);
+        let count = if scale > 1 {
+            (RAM_SIZE + SCRATCHPAD_SIZE) / 4
+        } else {
+            0
+        };
+        if self.exact.len() != count {
+            self.exact = vec![Exact::default(); count].into();
+        }
     }
 
     pub fn audio(&self) -> &Audio {
@@ -374,7 +397,9 @@ impl Ps1Bus {
                 }
                 (dma::GPU, true) => {
                     let word = *self.dma_word(address)?;
-                    self.write_video(word, now);
+                    let index = address as usize % RAM_SIZE / 4;
+                    let exact = self.exact.get(index).copied().unwrap_or_default();
+                    self.write_video(word, exact, now);
                 }
                 (dma::GPU, false) => *self.dma_word(address)? = self.video.read(),
                 (dma::DISC, false) => *self.dma_word(address)? = self.drive.read_word(),
@@ -402,9 +427,9 @@ impl Ps1Bus {
         Ok(&mut self.ram[address as usize % RAM_SIZE / 4])
     }
 
-    fn write_video(&mut self, value: u32, now: u64) {
+    fn write_video(&mut self, value: u32, exact: Exact, now: u64) {
         let had_interrupt = self.video.has_interrupt();
-        self.video.write(value, now);
+        self.video.write(value, exact.for_value(value).place(), now);
         if self.video.has_interrupt() && !had_interrupt {
             self.interrupts.request(interrupt::GPU);
         }
@@ -455,8 +480,8 @@ impl Ps1Bus {
                     .write(address, value, &self.video.moment(self.clock));
                 self.update_timers(self.clock);
             }
-            0x810 => {
-                self.write_video(value, self.clock);
+            DRAWING => {
+                self.write_video(value, self.exact_drawing, self.clock);
                 self.schedule_dma();
             }
             0x814 => {
@@ -506,7 +531,37 @@ impl Ps1Bus {
     }
 }
 
+/// メインメモリかスクラッチパッドの場所の、[`Ps1Bus::exact`] の番号。
+fn exact_index(place: Place) -> Option<usize> {
+    match place {
+        Place::Ram(offset) => Some(offset / 4),
+        Place::Scratchpad(offset) => Some((RAM_SIZE + offset) / 4),
+        _ => None,
+    }
+}
+
 impl Bus for Ps1Bus {
+    fn tracks_exact(&self) -> bool {
+        !self.exact.is_empty()
+    }
+
+    fn exact(&self, address: u32) -> Exact {
+        let index = self.place(address).ok().and_then(exact_index);
+        let exact = index.and_then(|index| self.exact.get(index));
+        exact.copied().unwrap_or_default()
+    }
+
+    fn set_exact(&mut self, address: u32, exact: Exact) {
+        let Ok(place) = self.place(address) else {
+            return;
+        };
+        if let Some(index) = exact_index(place) {
+            self.exact[index] = exact;
+        } else if place == Place::Io(DRAWING) {
+            self.exact_drawing = exact;
+        }
+    }
+
     fn fetch(&mut self, address: u32, words: &mut [u32]) -> Result<(), BusError> {
         let place = self.place(address)?;
         let count = words.len() as u32;

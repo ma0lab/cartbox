@@ -10,6 +10,7 @@ pub mod gte;
 use cache::Cache;
 use cop0::Cop0;
 use gte::Gte;
+use gte::exact::Exact;
 
 /// 電源を入れたときに、最初に実行する番地。
 const RESET: u32 = 0xBFC0_0000;
@@ -80,6 +81,16 @@ pub trait Bus {
     fn wait_until(&mut self, time: u64) {
         self.idle(time.saturating_sub(self.clock()) as u32);
     }
+    /// 端数まで求めた頂点の位置を追っているか。
+    fn tracks_exact(&self) -> bool {
+        false
+    }
+    /// `address` の値の、端数まで求めた位置。
+    fn exact(&self, _address: u32) -> Exact {
+        Exact::default()
+    }
+    /// `address` に書く値に、端数まで求めた位置を添える。
+    fn set_exact(&mut self, _address: u32, _exact: Exact) {}
     /// 割り込みを求めている装置があるか。
     fn has_interrupt(&self) -> bool;
 }
@@ -127,6 +138,8 @@ pub struct Cpu {
     pub load: Load,
     pub cop0: Cop0,
     pub gte: Gte,
+    /// `r` に入る値の、端数まで求めた位置。
+    exact: [Exact; 32],
     cache: Cache,
     /// いまの命令が終わったら、レジスタに入る値。
     arriving: Load,
@@ -147,6 +160,7 @@ impl Default for Cpu {
             load: Load::default(),
             cop0: Cop0::default(),
             gte: Gte::default(),
+            exact: [Exact::default(); 32],
             cache: Cache::default(),
             arriving: Load::default(),
             product_ready: 0,

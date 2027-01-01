@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 use crate::casing;
-use crate::scenery::{blurred, draw_backdrop, enlarged};
+use crate::scenery::{blurred, draw_backdrop, enlarged, fitted};
 use crate::widgets::WHOLE;
 
 /// 本体のガラスの中での、画面の角の丸み。
@@ -28,11 +28,25 @@ pub struct Screens {
 
 struct Screen {
     image: ColorImage,
+    /// ゲームの、横と縦のドットの数。3D を細かく描いた画像では、`image` のほうが多い。
+    dots: [usize; 2],
     /// 画面に出すときの大きさ。ドットの数とは、違うことがある。
     size: Vec2,
     texture: TextureHandle,
-    /// ドットが整数倍にならない大きさで出している。
-    is_smoothed: bool,
+    way: Way,
+}
+
+/// 画像を、画面に出す大きさに合わせるやり方。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Way {
+    /// ドットの形のまま広げる。
+    #[default]
+    Sharp,
+    /// ゲームの1ドットが、ディスプレイの、横と縦にこの数のドットになる。
+    /// 3D を細かく描いた画像が割り切れないので、先に大きさを合わせる。
+    Fitted([usize; 2]),
+    /// ゲームのドットが整数倍にならないので、少しだけなめらかにする。
+    Smoothed,
 }
 
 /// 画面の出し方。
@@ -76,30 +90,35 @@ impl Screens {
                 size: vec2(SIZE[0] as f32, SIZE[1] as f32),
                 texture: context.load_texture("blank", image.clone(), TextureOptions::NEAREST),
                 image,
-                is_smoothed: false,
+                dots: SIZE,
+                way: Way::default(),
             }),
             ..Self::default()
         }
     }
 
     pub fn update(&mut self, context: &Context, core: &dyn Core) {
-        let frame = core.frame();
+        let original = core.frame();
+        let dots = [original.width, original.height];
+        let frame = core.fine_frame();
         let image = ColorImage::from_rgba_unmultiplied([frame.width, frame.height], frame.pixels);
         self.update_glow(context, &image);
         let size = Vec2::from(frame.shown_size);
         match &mut self.screen {
             Some(screen) => {
-                let (shown, options) = displayed(&image, screen.is_smoothed);
+                let (shown, options) = displayed(&image, dots, screen.way);
                 screen.texture.set(shown, options);
                 (screen.image, screen.size) = (image, size);
+                screen.dots = dots;
             }
             None => {
-                let (shown, options) = displayed(&image, false);
+                let (shown, options) = displayed(&image, dots, Way::default());
                 self.screen = Some(Screen {
                     image,
+                    dots,
                     size,
                     texture: context.load_texture("screen", shown, options),
-                    is_smoothed: false,
+                    way: Way::default(),
                 });
             }
         }
@@ -201,33 +220,44 @@ impl Screens {
 }
 
 impl Screen {
-    /// ディスプレイの `shown` ドットの大きさで出す。
-    /// 整数倍にならないときは、ドットの幅がばらつかないように、少しだけなめらかにする。
+    /// ディスプレイの `shown` ドットの大きさで出すのに合わせる。
     fn fit(&mut self, shown: Vec2) {
-        let is_uneven = self.is_uneven(shown);
-        if self.is_smoothed != is_uneven {
-            self.is_smoothed = is_uneven;
-            let (image, options) = displayed(&self.image, is_uneven);
+        let way = self.way(shown);
+        if self.way != way {
+            self.way = way;
+            let (image, options) = displayed(&self.image, self.dots, way);
             self.texture.set(image, options);
         }
     }
 
-    /// ディスプレイの `shown` ドットの大きさで出すと、1ドットの幅か高さが整数倍にならないか。
-    fn is_uneven(&self, shown: Vec2) -> bool {
-        let [width, height] = self.image.size;
+    /// ディスプレイの `shown` ドットの大きさで出すときのやり方。
+    fn way(&self, shown: Vec2) -> Way {
+        let [width, height] = self.dots;
         let times = shown / vec2(width as f32, height as f32);
-        [times.x, times.y]
-            .iter()
-            .any(|times| (times - times.round()).abs() > 0.01)
+        let is_even = |times: f32| (times - times.round()).abs() <= 0.01;
+        if !is_even(times.x) || !is_even(times.y) {
+            return Way::Smoothed;
+        }
+        let whole = [times.x, times.y].map(|times| times.round() as usize);
+        let is_divided = (0..2)
+            .all(|axis| (whole[axis] * self.dots[axis]).is_multiple_of(self.image.size[axis]));
+        if is_divided {
+            Way::Sharp
+        } else {
+            Way::Fitted(whole)
+        }
     }
 }
 
-/// 表示に使う画像と、その広げ方。
-fn displayed(image: &ColorImage, is_uneven: bool) -> (ColorImage, TextureOptions) {
-    if is_uneven {
-        (enlarged(image), TextureOptions::LINEAR)
-    } else {
-        (image.clone(), TextureOptions::NEAREST)
+/// 表示に使う画像と、その広げ方。`dots` は、ゲームのドットの数。
+fn displayed(image: &ColorImage, dots: [usize; 2], way: Way) -> (ColorImage, TextureOptions) {
+    match way {
+        Way::Sharp => (image.clone(), TextureOptions::NEAREST),
+        Way::Fitted(times) => {
+            let size = [0, 1].map(|axis| times[axis] * dots[axis]);
+            (fitted(image, size), TextureOptions::NEAREST)
+        }
+        Way::Smoothed => (enlarged(image), TextureOptions::LINEAR),
     }
 }
 
@@ -254,17 +284,82 @@ pub fn screens(context: &Context, shape: Vec2) -> Screens {
     Screens {
         screen: Some(Screen {
             image,
+            dots: size,
             size: shape,
             texture,
-            is_smoothed: false,
+            way: Way::default(),
         }),
         ..Default::default()
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use cartbox_core_api::{Audio, Detail, Frame, Input};
+
+    /// 3×2 の画面を、2倍の細かさでも描く機種。
+    #[derive(Default)]
+    pub struct Fine {
+        is_fine: bool,
+    }
+
+    impl Core for Fine {
+        fn reset(&mut self) {}
+        fn run_frame(&mut self, _: &Input) {}
+        fn frame_rate(&self) -> f64 {
+            60.0
+        }
+        fn frame(&self) -> Frame<'_> {
+            Frame::square(3, 2, &[0xFF; 24])
+        }
+        fn set_detail(&mut self, detail: Detail) {
+            self.is_fine = detail != Detail::Original;
+        }
+        fn fine_frame(&self) -> Frame<'_> {
+            if !self.is_fine {
+                return self.frame();
+            }
+            Frame {
+                width: 6,
+                height: 4,
+                pixels: &[0xFF; 96],
+                ..self.frame()
+            }
+        }
+        fn audio(&self) -> Audio<'_> {
+            unimplemented!()
+        }
+    }
+
+    /// 細かく描いた画面を出しても、ドットのそろえ方は、元のまま。
+    #[test]
+    fn fine_screens_keep_the_dots_of_the_game() {
+        let context = Context::default();
+        let _ = context.run(Default::default(), |context| {
+            let mut core = Fine::default();
+            let mut screens = Screens::default();
+            for size in [[3, 2], [6, 4], [6, 4]] {
+                screens.update(context, &core);
+                core.set_detail(Detail::Double);
+                let screen = screens.screen.as_ref().unwrap();
+                assert_eq!((screen.image.size, screen.dots), (size, [3, 2]));
+                assert_eq!(screen.size, vec2(3.0, 2.0));
+            }
+            let screen = screens.screen.as_ref().unwrap();
+            // 3倍では、細かいほうが割り切れないので、大きさを合わせる。横と縦の倍率が違うこともある。
+            for (width, height, way) in [
+                (12.0, 8.0, Way::Sharp),
+                (9.0, 6.0, Way::Fitted([3, 3])),
+                (3.0, 4.0, Way::Fitted([1, 2])),
+                (10.0, 7.0, Way::Smoothed),
+            ] {
+                assert_eq!(screen.way(vec2(width, height)), way, "{width}");
+            }
+            let (image, _) = displayed(&screen.image, screen.dots, Way::Fitted([1, 2]));
+            assert_eq!(image.size, [3, 4]);
+        });
+    }
 
     const GB: Vec2 = vec2(160.0, 144.0);
     const GBA: Vec2 = vec2(240.0, 160.0);
@@ -327,9 +422,11 @@ mod tests {
         let mut screens = screens(&context, SHAPE);
         for (width, height, uneven) in [(320, 240, false), (640, 240, true), (640, 480, true)] {
             let screen = screens.screen.as_mut().unwrap();
+            screen.dots = [width, height];
             screen.image = ColorImage::filled([width, height], Color32::RED);
-            assert_eq!(screen.is_uneven(3.0 * SHAPE), uneven, "{width}x{height}");
-            assert!(!screen.is_uneven(2.0 * SHAPE));
+            let expected = if uneven { Way::Smoothed } else { Way::Sharp };
+            assert_eq!(screen.way(3.0 * SHAPE), expected, "{width}x{height}");
+            assert_eq!(screen.way(2.0 * SHAPE), Way::Sharp);
             assert_eq!(screens.shape(), Some(SHAPE));
         }
     }
@@ -356,11 +453,8 @@ mod tests {
                     scale: 1.0,
                 };
                 let shown = screens.draw(&painter, &scene);
-                assert_eq!(
-                    screens.screen.as_ref().unwrap().is_smoothed,
-                    is_uneven,
-                    "{width}"
-                );
+                let expected = if is_uneven { Way::Smoothed } else { Way::Sharp };
+                assert_eq!(screens.screen.as_ref().unwrap().way, expected, "{width}");
                 assert!(area.contains_rect(shown.screen));
                 assert_eq!(shown.caption.is_some(), casing.is_some());
                 // 広げた画像を使っても、画面の形は変わらない。

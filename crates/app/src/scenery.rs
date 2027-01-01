@@ -1,5 +1,6 @@
 //! ゲームのまわりの見た目。壁と、絵の色で光る背景を描く。
 
+use crate::film::sources;
 use eframe::egui::epaint::Vertex;
 use eframe::egui::{Color32, ColorImage, Mesh, Painter, Pos2, Rect, TextureHandle, Vec2, vec2};
 
@@ -66,6 +67,46 @@ pub fn enlarged(image: &ColorImage) -> ColorImage {
         }
     }
     ColorImage::new(size, pixels)
+}
+
+/// `size` に、ちょうど合わせたもの。ドットの境目にかかるところだけを混ぜ、ほかはぼかさない。
+pub fn fitted(image: &ColorImage, size: [usize; 2]) -> ColorImage {
+    let columns = sources(image.size[0], size[0]);
+    let widen = |row: &[Color32]| -> Vec<Color32> {
+        let pixels = columns.iter().map(|source| match source.next {
+            0 => row[source.first],
+            next => mix(row[source.first], row[source.first + 1], next),
+        });
+        pixels.collect()
+    };
+    let rows: Vec<_> = image
+        .pixels
+        .chunks_exact(image.size[0])
+        .map(widen)
+        .collect();
+    let mut pixels = Vec::with_capacity(size[0] * size[1]);
+    for source in sources(image.size[1], size[1]) {
+        let row = &rows[source.first];
+        match source.next {
+            0 => pixels.extend_from_slice(row),
+            next => {
+                let pairs = row.iter().zip(&rows[source.first + 1]);
+                pixels.extend(pairs.map(|(color, below)| mix(*color, *below, next)));
+            }
+        }
+    }
+    ColorImage::new(size, pixels)
+}
+
+/// `next` を、256分の `part` だけ混ぜる。
+fn mix(first: Color32, next: Color32, part: u32) -> Color32 {
+    // 色を2つずつ、まとめて計算する。
+    const PAIR: u32 = 0x00FF_00FF;
+    let [first, next] = [first, next].map(|color| u32::from_le_bytes(color.to_array()));
+    let blend = |first: u32, next: u32| (first & PAIR) * (256 - part) + (next & PAIR) * part;
+    let color = blend(first, next) >> 8 & PAIR | blend(first >> 8, next >> 8) & !PAIR;
+    let [red, green, blue, alpha] = color.to_le_bytes();
+    Color32::from_rgba_premultiplied(red, green, blue, alpha)
 }
 
 /// 角が丸く、上から下へ色が変わる四角。
@@ -172,6 +213,25 @@ pub fn glow(painter: &Painter, center: Pos2, radius: Vec2, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_screens_mix_only_the_borders() {
+        let gray = Color32::from_gray;
+        let image = ColorImage::new([2, 2], [0, 200, 100, 40].map(gray).to_vec());
+        let levels = |size| {
+            let image = fitted(&image, size);
+            assert_eq!(image.size, size);
+            let levels = image.pixels.iter().map(|color| color.r());
+            levels.collect::<Vec<_>>()
+        };
+        assert_eq!(levels([3, 3]), [0, 100, 200, 50, 85, 120, 100, 70, 40]);
+        assert_eq!(levels([1, 1]), [85]);
+        assert_eq!(levels([2, 2]), [0, 200, 100, 40]);
+        // 色ごとに、別々に混ぜる。
+        let colors = vec![Color32::from_rgb(255, 0, 10), Color32::from_rgb(0, 255, 20)];
+        let image = fitted(&ColorImage::new([2, 1], colors), [3, 1]);
+        assert_eq!(image.pixels[1], Color32::from_rgb(127, 127, 15));
+    }
 
     #[test]
     fn small_screens_are_enlarged_without_changing_their_dots() {

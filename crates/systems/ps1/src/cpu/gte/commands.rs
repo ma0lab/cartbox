@@ -1,6 +1,7 @@
 //! GTE の計算。
 
 use super::divide::divide;
+use super::exact::Exact;
 use super::{Gte, Matrix, Vector};
 
 /// 平行移動・背景の色・遠くの色の番号。
@@ -168,11 +169,13 @@ impl Gte {
         for index in vectors {
             let vector = self.vectors[*index];
             let (matrix, translation) = (self.matrices[ROTATION], self.translations[TRANSLATION]);
-            for axis in [0, 1] {
+            let sums = [0, 1].map(|axis| {
                 let sum = self.sum(axis, translation[axis], matrix[axis], vector);
                 self.set_axis(axis, sum, options);
-            }
+                sum
+            });
             let sum = self.sum(2, translation[2], matrix[2], vector);
+            let sums = [sums[0], sums[1], sum];
             self.mac[3] = (sum >> options.shift) as i32;
             let depth = (sum >> 12) as i32;
             // IR3 の印は、設定に関係なく、ずらした値と、負も許す範囲で決まる。
@@ -194,6 +197,7 @@ impl Gte {
                 self.limit(position >> 16, -0x400, 0x3FF, 14 - axis as u32) as i16
             });
             self.push_point(point);
+            self.exact_points[2] = Exact::new(sums, self.distance, self.center, point);
         }
         let offset = i64::from(self.depth_offset);
         let ratio = self.set_mac0(scale * i64::from(self.depth_scale) + offset);
