@@ -238,8 +238,8 @@ fn play(shared: &Shared, is_stopped: &AtomicBool, context: &egui::Context) {
         let frame_rate = game.core.frame_rate();
         let now = Instant::now();
         let elapsed = now - std::mem::replace(&mut updated_at, now);
-        let frames = pacing.frames(elapsed, frame_rate);
-        for _ in 0..frames {
+        let is_due = pacing.is_due(elapsed, frame_rate);
+        if is_due {
             game.run_frame();
             if let Some(speaker) = &mut output.speaker {
                 speaker.play(game.core.audio(), game.gain);
@@ -247,11 +247,11 @@ fn play(shared: &Shared, is_stopped: &AtomicBool, context: &egui::Context) {
         }
         // 画面を更新する側は、ゲームを借りることがある。先に返して、待ち合わせを防ぐ。
         drop(game);
-        if frames > 0 {
+        if is_due {
             // `request_repaint` は、1回の要求で2回描く。待ち時間が0でなければ、1回で済む。
             context.request_repaint_after(Duration::from_nanos(1));
         }
-        thread::sleep(pacing.until_next(frame_rate));
+        thread::sleep(pacing.rest(frame_rate));
     }
 }
 
