@@ -205,7 +205,13 @@ pub fn checksum(core: &dyn Core) -> u32 {
 }
 
 fn to_hex(data: &[u8]) -> String {
-    data.iter().map(|byte| format!("{byte:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(data.len() * 2);
+    for byte in data {
+        text.push(DIGITS[usize::from(byte >> 4)].into());
+        text.push(DIGITS[usize::from(byte & 0xF)].into());
+    }
+    text
 }
 
 fn from_hex(text: &str) -> Option<Vec<u8>> {
